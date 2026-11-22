@@ -188,3 +188,93 @@ struct FactSprintTests {
         #expect(store.nextFactFamily(now: today) == .squaresAndRoots)
     }
 }
+
+// MARK: - Supplemental Tests: Accuracy Lock-In (Acquisition -> Fluency)
+
+extension FactSprintTests {
+    @Test("Lock-in is skipped when there are no prior misses")
+    func lockInNoOpWithoutReview() throws {
+        var run = try Self.run(["7 × 8", "13²"])
+        #expect(!run.hasPendingLockIn)
+        #expect(run.lockInCount == 0)
+        run.startLockIn()
+        #expect(run.phase == .ready)
+        #expect(run.currentLockInFact == nil)
+    }
+
+    @Test("Untimed lock-in verifies accuracy cleanly without touching sprint scores or stillDue")
+    func lockInAccuracyPassIsolatesSprintCounts() throws {
+        let deck = try ["56 ÷ 7", "13²", "7 × 8"].map(Self.fact)
+        var run = FactSprintRun(deck: deck, review: ["56 ÷ 7", "13²"])
+        #expect(run.hasPendingLockIn)
+        #expect(run.lockInCount == 2)
+
+        run.startLockIn()
+        #expect(run.phase == .lockingIn)
+        #expect(run.remaining(at: Self.start + 999) == 20)
+        #expect(run.currentLockInFact?.id == "56 ÷ 7")
+        #expect(run.submit(typed: "8", at: Self.start) == nil)
+
+        #expect(run.submitLockIn(typed: "  ") == nil)
+        #expect(run.submitLockIn(typed: "8") == .lockedIn)
+        #expect(run.currentLockInFact?.id == "13²")
+
+        #expect(run.submitLockIn(typed: "169") == .finishedLockIn)
+        #expect(run.phase == .ready)
+        #expect(run.lockInCompleted)
+        #expect(!run.hasPendingLockIn)
+        #expect(run.right.isEmpty && run.missed.isEmpty)
+        #expect(run.stillDue == ["56 ÷ 7", "13²"])
+
+        run.start(at: Self.start)
+        #expect(run.phase == .running(startedAt: Self.start))
+    }
+
+    @Test("A lock-in miss shows the worked model, requeues once for unassisted recall, and terminates cleanly on repeat miss")
+    func lockInCoverCopyCompareAndCapInvariant() throws {
+        let fact13 = try Self.fact("13²")
+        let fact7 = try Self.fact("7 × 8")
+        var run = FactSprintRun(deck: [fact13, fact7], review: ["13²", "7 × 8"])
+        run.startLockIn()
+
+        // Miss 13² -> reveals worked model on the same fact
+        #expect(run.submitLockIn(typed: "196") == .needsModel(fact13))
+        #expect(run.revealedLockInFact == fact13)
+        #expect(run.currentLockInFact == fact13)
+
+        // Copy modeled answer -> clears model and requeues 13² once at the end
+        #expect(run.submitLockIn(typed: "169") == .copiedAndRequeued(fact13))
+        #expect(run.revealedLockInFact == nil)
+        #expect(run.lockInCount == 3)
+        #expect(run.currentLockInFact == fact7)
+
+        // Pass 7 × 8 cleanly -> moves to the single unassisted recheck of 13²
+        #expect(run.submitLockIn(typed: "56") == .lockedIn)
+        #expect(run.currentLockInFact == fact13)
+
+        // Even if missed a second time, typing the modeled answer advances and finishes (1x cap invariant)
+        #expect(run.submitLockIn(typed: "196") == .needsModel(fact13))
+        #expect(run.submitLockIn(typed: "169") == .finishedLockIn)
+        #expect(run.phase == .ready)
+        #expect(run.lockInCompleted)
+        #expect(run.lockInCount == 3)
+    }
+
+    @Test("Lock-in deduplicates, drops unknown IDs, caps at maxLockInCount, and allows skipping directly to the sprint")
+    func lockInQueueCapAndSkipInvariants() throws {
+        let catalog = FactCatalog.facts(.timesAndDivide)
+        let extra = ["not-a-fact"] + catalog.prefix(12).map(\.id) + [catalog[0].id, catalog[1].id]
+        var run = FactSprintRun(deck: catalog, review: extra)
+        #expect(run.lockInCount == FactSprintRun.maxLockInCount)
+        #expect(run.lockInQueue.map(\.id) == Array(catalog.prefix(FactSprintRun.maxLockInCount).map(\.id)))
+
+        run.startLockIn()
+        let first = try #require(run.currentLockInFact)
+        #expect(run.submitLockIn(typed: "0") == .needsModel(first))
+        #expect(run.revealedLockInFact == first)
+
+        run.start(at: Self.start)
+        #expect(run.phase == .running(startedAt: Self.start))
+        #expect(run.revealedLockInFact == nil)
+    }
+}

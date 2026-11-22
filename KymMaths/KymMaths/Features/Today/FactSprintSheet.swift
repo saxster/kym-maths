@@ -36,6 +36,7 @@ struct FactSprintSheet: View {
                     .padding(.leading, -StandardSpacing.sm)
                 switch run.phase {
                 case .ready: ready
+                case .lockingIn: lockingIn
                 case .running(let startedAt): running(startedAt)
                 case .finished: finished
                 }
@@ -74,14 +75,90 @@ struct FactSprintSheet: View {
                     .standardType(.uiBody)
                     .foregroundStyle(theme.mute(theme.ink))
             }
-            Text("Answer as many as you can in 20 seconds. Missed facts come back first next time.")
+            if run.hasPendingLockIn {
+                let count = run.lockInCount
+                Text("First, lock in the \(count) \(count == 1 ? "fact" : "facts") you missed last time — no timer. Then the 20-second sprint begins.")
+                    .patternedType(.readingDefault)
+                    .foregroundStyle(theme.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                primaryButton("Lock in \(count) missed \(count == 1 ? "fact" : "facts")") {
+                    run.startLockIn()
+                    typed = ""
+                    lastMiss = nil
+                    hasKeyboard = true
+                }
+                Button("Skip to 20 s sprint") {
+                    run.start(at: .now)
+                    typed = ""
+                    lastMiss = nil
+                    hasKeyboard = true
+                }
+                .buttonStyle(OutlineButtonStyle())
+            } else if run.lockInCompleted {
+                Text("Locked in — now answer as many as you can in 20 seconds.")
+                    .patternedType(.readingDefault)
+                    .foregroundStyle(theme.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                primaryButton("Start 20 s sprint") {
+                    run.start(at: .now)
+                    typed = ""
+                    lastMiss = nil
+                    hasKeyboard = true
+                }
+            } else {
+                Text("Answer as many as you can in 20 seconds. Missed facts come back first next time.")
+                    .patternedType(.readingDefault)
+                    .foregroundStyle(theme.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                primaryButton("Start") {
+                    run.start(at: .now)
+                    hasKeyboard = true
+                }
+            }
+        }
+    }
+
+    // MARK: Locking in
+
+    private var lockingIn: some View {
+        let total = max(1, run.lockInCount)
+        let shownIndex = min(run.lockInIndex + 1, total)
+        return VStack(alignment: .leading, spacing: StandardSpacing.md) {
+            VStack(alignment: .leading, spacing: StandardSpacing.xs) {
+                HStack {
+                    Kicker("\(family.title) · no timer", muted: true)
+                    Spacer(minLength: StandardSpacing.sm)
+                    Text("\(shownIndex) of \(total)")
+                        .standardType(.uiHeadline)
+                        .monospacedDigit()
+                        .foregroundStyle(theme.ink)
+                        .accessibilityLabel("Fact \(shownIndex) of \(total)")
+                }
+                ProgressRule(Double(run.lockInIndex) / Double(total))
+                    .accessibilityHidden(true)
+            }
+
+            if let fact = run.currentLockInFact {
+                Text(fact.prompt)
+                    .patternedType(.mathDisplay)
+                    .foregroundStyle(theme.ink)
+                    .frame(maxWidth: .infinity, minHeight: 72)
+                    .accessibilityAddTraits(.isHeader)
+                answerSlot(fact)
+            }
+            Text(run.revealedLockInFact.map { "\($0.worked) — type it once to lock it in" } ?? " ")
                 .patternedType(.readingDefault)
-                .foregroundStyle(theme.ink)
-                .fixedSize(horizontal: false, vertical: true)
-            primaryButton("Start") {
+                .foregroundStyle(theme.patterned.assistedColor)
+                .frame(maxWidth: .infinity)
+                .accessibilityHidden(run.revealedLockInFact == nil)
+            keypad
+            Button("Skip to 20 s sprint") {
                 run.start(at: .now)
+                typed = ""
+                lastMiss = nil
                 hasKeyboard = true
             }
+            .buttonStyle(OutlineButtonStyle())
         }
     }
 
@@ -211,7 +288,7 @@ struct FactSprintSheet: View {
         case .point: type(".")
         case .slash: type("/")
         case .delete: if !typed.isEmpty { typed.removeLast() }
-        case .go: submit()
+        case .go: submitCurrent()
         }
     }
 
@@ -221,10 +298,15 @@ struct FactSprintSheet: View {
     }
 
     private func keyPressed(_ press: KeyPress) -> KeyPress.Result {
-        guard case .running = run.phase else { return .ignored }
+        switch run.phase {
+        case .running, .lockingIn:
+            break
+        case .ready, .finished:
+            return .ignored
+        }
         switch press.key {
         case .return:
-            submit()
+            submitCurrent()
         case .delete, .deleteForward:
             self.press(.delete)
         default:
@@ -232,6 +314,23 @@ struct FactSprintSheet: View {
             type(press.characters)
         }
         return .handled
+    }
+
+    private func submitCurrent() {
+        switch run.phase {
+        case .lockingIn:
+            submitLockIn()
+        case .running:
+            submit()
+        case .ready, .finished:
+            break
+        }
+    }
+
+    private func submitLockIn() {
+        guard run.submitLockIn(typed: typed) != nil else { return }
+        typed = ""
+        hasKeyboard = true
     }
 
     private func submit() {

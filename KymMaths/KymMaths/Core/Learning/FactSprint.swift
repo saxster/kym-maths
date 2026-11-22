@@ -108,9 +108,11 @@ enum FactSprintDeck {
 /// no second try inside a sprint.
 struct FactSprintRun: Sendable {
     static let seconds = 20
+    static let maxLockInCount = 8
 
     enum Phase: Equatable, Sendable {
         case ready
+        case lockingIn
         case running(startedAt: Date)
         case finished
     }
@@ -120,16 +122,36 @@ struct FactSprintRun: Sendable {
         case wrong(Fact)
     }
 
+    enum LockInOutcome: Equatable, Sendable {
+        case lockedIn
+        case needsModel(Fact)
+        case copiedAndRequeued(Fact)
+        case finishedLockIn
+    }
+
     let deck: [Fact]
     /// Facts still due from earlier sprints. They stay due until she answers them right.
     let review: [String]
     private(set) var phase: Phase = .ready
     private(set) var right: [Fact] = []
     private(set) var missed: [Fact] = []
+    private(set) var lockInQueue: [Fact]
+    private(set) var lockInIndex: Int = 0
+    private(set) var revealedLockInFact: Fact?
+    private(set) var lockInCompleted: Bool = false
+    private var requeuedLockInIDs: Set<String> = []
 
     init(deck: [Fact], review: [String] = []) {
         self.deck = deck
         self.review = review
+        let byId = Dictionary(deck.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var seen = Set<String>()
+        var queue: [Fact] = []
+        for id in review where queue.count < Self.maxLockInCount {
+            guard let fact = byId[id], seen.insert(id).inserted else { continue }
+            queue.append(fact)
+        }
+        self.lockInQueue = queue
     }
 
     /// What comes first next time: earlier misses she did not reach, then this sprint's misses.
@@ -144,9 +166,56 @@ struct FactSprintRun: Sendable {
         return deck[next]
     }
 
+    var hasPendingLockIn: Bool {
+        !lockInQueue.isEmpty && !lockInCompleted
+    }
+
+    var lockInCount: Int {
+        lockInQueue.count
+    }
+
+    var currentLockInFact: Fact? {
+        guard case .lockingIn = phase, lockInIndex < lockInQueue.count else { return nil }
+        return lockInQueue[lockInIndex]
+    }
+
+    mutating func startLockIn() {
+        guard phase == .ready, hasPendingLockIn else { return }
+        phase = .lockingIn
+        lockInIndex = 0
+        revealedLockInFact = nil
+    }
+
     mutating func start(at date: Date) {
-        guard phase == .ready else { return }
+        guard phase == .ready || phase == .lockingIn else { return }
+        revealedLockInFact = nil
         phase = .running(startedAt: date)
+    }
+
+    mutating func submitLockIn(typed: String) -> LockInOutcome? {
+        guard case .lockingIn = phase, let fact = currentLockInFact,
+              !typed.trimmingCharacters(in: .whitespaces).isEmpty
+        else { return nil }
+
+        if SpeedMathAnswerCheck.isCorrect(typed: typed, expected: fact.answer) {
+            let wasModeled = (revealedLockInFact == fact)
+            revealedLockInFact = nil
+            if wasModeled, requeuedLockInIDs.insert(fact.id).inserted {
+                lockInQueue.append(fact)
+                lockInIndex += 1
+                return .copiedAndRequeued(fact)
+            }
+            lockInIndex += 1
+            if lockInIndex >= lockInQueue.count {
+                lockInCompleted = true
+                phase = .ready
+                return .finishedLockIn
+            }
+            return .lockedIn
+        }
+
+        revealedLockInFact = fact
+        return .needsModel(fact)
     }
 
     mutating func submit(typed: String, at date: Date) -> Outcome? {
@@ -168,7 +237,7 @@ struct FactSprintRun: Sendable {
 
     func remaining(at date: Date) -> TimeInterval {
         switch phase {
-        case .ready: TimeInterval(Self.seconds)
+        case .ready, .lockingIn: TimeInterval(Self.seconds)
         case .running(let startedAt): max(0, startedAt.addingTimeInterval(TimeInterval(Self.seconds)).timeIntervalSince(date))
         case .finished: 0
         }
