@@ -161,4 +161,18 @@ final class WorkedExampleBoardTests: XCTestCase {
             XCTAssertTrue(WorkedExampleBoardBridge.bundledResourceExists(for: board), "Missing board HTML for \(board.id)")
         }
     }
+
+    func testSharedBookKitCatalogParityWithMathsWorkedExampleCatalog() {
+        let shared = WorkedExampleBoardCatalog.sharedBookKitCatalog
+        XCTAssertEqual(shared.all.count, WorkedExampleBoardCatalog.all.count)
+        XCTAssertEqual(shared.all.count, 155)
+        XCTAssertEqual(shared.subject, .maths)
+        for ch in 0...20 {
+            XCTAssertFalse(shared.boards(forChapter: ch).isEmpty, "Shared BookKit catalog missing Ch \(ch)")
+        }
+        XCTAssertEqual(
+            shared.board(chapterNumber: 1, sectionHeading: "1.1 Minus times minus")?.id,
+            "ch01-directed"
+        )
+    }
 }

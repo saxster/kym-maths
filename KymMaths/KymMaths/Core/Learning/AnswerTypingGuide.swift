@@ -182,6 +182,10 @@ enum AnswerTypingGuide {
                 note: "Put brackets and a comma around x and y."
             ))
         }
+        // Supplement from shared KymLearning ScienceAnswerTypingGuide(.maths) for any remaining notation
+        for shared in ScienceAnswerTypingGuide.hints(for: .maths, expectedText: raw) {
+            add(TypingHint(id: shared.id, label: shared.label, example: shared.example, note: shared.note))
+        }
     }
 
     private static let scientificHint = TypingHint(

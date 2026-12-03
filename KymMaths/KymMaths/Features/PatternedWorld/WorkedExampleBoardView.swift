@@ -60,6 +60,31 @@ private struct WorkedExampleBoardManifest: Codable {
 enum WorkedExampleBoardCatalog {
     static let all: [WorkedExampleBoardDescriptor] = loadManifest()
 
+    /// Shared `KymBookKit` catalog projection uniting Maths with Physics, Chemistry, and Biology.
+    static var sharedBookKitCatalog: BookKitBoardCatalog {
+        let root = PatternedWorldWebStageBridge.resolveIndexURL()?
+            .deletingLastPathComponent()
+            .appendingPathComponent("atlas/examples/maths/boards", isDirectory: true)
+        let mapped: [BookKitBoardDescriptor] = all.map { item in
+            BookKitBoardDescriptor(
+                id: item.id,
+                subject: .maths,
+                chapter: item.chapter,
+                sectionCode: item.sectionCode,
+                kind: item.kind == .mistake ? .mistake : .example,
+                title: item.title,
+                volumeModule: item.volumeModule,
+                topicCodes: item.schoolTopicCodes ?? [],
+                misconceptionIds: item.misconceptionIds ?? [],
+                buggyRuleTrapIds: [],
+                ctaLabel: item.ctaLabel,
+                variantCount: item.variantCount ?? 0,
+                hasPredictGate: item.hasPredictGate ?? false
+            )
+        }
+        return BookKitBoardCatalog(subject: .maths, boardsRootURL: root, boards: mapped)
+    }
+
     private static let fallback: [WorkedExampleBoardDescriptor] = [
         WorkedExampleBoardDescriptor(
             id: "ch01-directed",

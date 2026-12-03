@@ -2,7 +2,8 @@
    Honors KymMaths / Atlas tokens (--paper, --sheet, --ink, --muted, --faint, --proton, --electron, --neutron, --green),
    single filled primary button per card, >=44px touch targets, hover-gated states, and prefers-reduced-motion. */
 
-:root {
+:root,
+:root[data-theme="light"] {
   --paper: #f6f4ec;
   --sheet: #fbfaf5;
   --surface: #fbfaf5;
@@ -10,10 +11,14 @@
   --muted: #5d6c66;
   --faint: rgba(29, 36, 34, 0.16);
   --proton: #c83e37;
+  --moves: #c83e37;
   --electron: #1d5b8c;
+  --given: #1d5b8c;
   --neutron: #8a6200;
+  --stays: #8a6200;
   --stays-fill: #e5ad16;
   --green: #1e7a50;
+  --proven: #1e7a50;
   --ab-font-scale: 1;
 }
 
@@ -25,19 +30,23 @@
   --muted: #a6a39a;
   --faint: rgba(241, 239, 232, 0.16);
   --proton: #ff7a70;
+  --moves: #ff7a70;
   --electron: #78b7f7;
+  --given: #78b7f7;
   --neutron: #f3c44d;
+  --stays: #f3c44d;
   --stays-fill: #f3c44d;
   --green: #52d193;
+  --proven: #52d193;
 }
 
 .ab-board {
-  --ab-paper: var(--paper, var(--kymbio-paper, #f6f4ec));
-  --ab-surface: var(--surface, var(--sheet, var(--kymbio-surface, #fbfaf5)));
-  --ab-ink: var(--ink, var(--kymbio-ink, var(--strong, #1d2422)));
-  --ab-muted: var(--muted, var(--kymbio-muted, #5d6c66));
-  --ab-faint: var(--faint, var(--kymbio-faint, rgba(29, 36, 34, 0.16)));
-  --ab-given: var(--given, var(--electron, var(--kymbio-accent, #1d5b8c)));
+  --ab-paper: var(--paper, #f6f4ec);
+  --ab-surface: var(--surface, var(--sheet, #fbfaf5));
+  --ab-ink: var(--ink, var(--strong, #1d2422));
+  --ab-muted: var(--muted, #5d6c66);
+  --ab-faint: var(--faint, rgba(29, 36, 34, 0.16));
+  --ab-given: var(--given, var(--electron, #1d5b8c));
   --ab-moves: var(--moves, var(--proton, #c83e37));
   --ab-stays: var(--stays, var(--neutron, #8a6200));
   --ab-stays-fill: var(--stays-fill, #e5ad16);

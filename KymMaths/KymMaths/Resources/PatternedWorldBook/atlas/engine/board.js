@@ -47,11 +47,25 @@ export const BOARD_SUBJECT_PRESETS = Object.freeze({
     textModeLabel: 'Text walkthrough',
     diagramAriaLabel: 'Biology diagram',
   }),
+  'critical-thinking': Object.freeze({
+    legend: Object.freeze([
+      { role: 'given', label: 'Claim & evidence' },
+      { role: 'moves', label: 'Test or counterfactual' },
+      { role: 'stays', label: 'Reasoning invariant' },
+    ]),
+    variantLabel: 'New case',
+    textModeLabel: 'Text walkthrough',
+    diagramAriaLabel: 'Critical thinking diagram',
+  }),
 });
 
 const SCIENCE_MACROS = Object.freeze({
   rightleftharpoons: '⇌',
   rightarrow: '→',
+  leftarrow: '←',
+  implies: '⇒',
+  to: '→',
+  land: '∧',
   Delta: 'Δ',
   lambda: 'λ',
   Omega: 'Ω',
@@ -64,6 +78,11 @@ const SCIENCE_MACROS = Object.freeze({
   alpha: 'α',
   beta: 'β',
   gamma: 'γ',
+  delta: 'δ',
+  Psi: 'Ψ',
+  uparrow: '↑',
+  downarrow: '↓',
+  quad: '  ',
   cdot: '·',
   cdots: '⋯',
   times: '×',
@@ -192,14 +211,44 @@ export function renderByrneMathHTML(expr) {
       i += 2;
       continue;
     }
+    if (raw.startsWith('\\$', i)) {
+      out += '$';
+      i += 2;
+      continue;
+    }
     if (raw.startsWith('\\&', i)) {
       out += '&amp;';
+      i += 2;
+      continue;
+    }
+    if (raw.startsWith('\\;', i) || raw.startsWith('\\,', i)) {
+      out += ' ';
+      i += 2;
+      continue;
+    }
+    if (raw.startsWith('{,}', i)) {
+      out += ',';
+      i += 3;
+      continue;
+    }
+    if (raw.startsWith('\\{', i)) {
+      out += '{';
+      i += 2;
+      continue;
+    }
+    if (raw.startsWith('\\}', i)) {
+      out += '}';
       i += 2;
       continue;
     }
     if (raw.startsWith('\\mid', i) && !/[A-Za-z]/.test(raw[i + 4] || '')) {
       out += '<span class="ab-mid">|</span>';
       i += 4;
+      continue;
+    }
+    if (raw.startsWith('\\not\\implies', i) && !/[A-Za-z]/.test(raw[i + 12] || '')) {
+      out += '⇏';
+      i += 12;
       continue;
     }
     if (raw.startsWith('\\not<', i)) {
@@ -313,12 +362,27 @@ export function stripByrneMarkup(expr, opts = {}) {
     out = out
       .replace(/\\frac\{([^{}]+)\}\{([^{}]+)\}/g, '$1 over $2')
       .replace(/\\sqrt\{([^{}]+)\}/g, 'square root of $1')
+      .replace(/\\quad(?![A-Za-z])/g, ', ')
+      .replace(/\\circ(?![A-Za-z])/g, ' degrees')
       .replace(/\\text\{([^{}]*)\}/g, '$1')
       .replace(/\\xrightleftharpoons\{([^{}]*)\}/g, ' ($1) is in equilibrium with ')
       .replace(/\\xrightarrow\{([^{}]*)\}/g, ' ($1) to ')
       .replace(/\\rightleftharpoons(?![A-Za-z])/g, ' is in equilibrium with ')
+      .replace(/\\not\\implies(?![A-Za-z])/g, ' does not imply ')
+      .replace(/\\implies(?![A-Za-z])/g, ' implies ')
       .replace(/\\rightarrow(?![A-Za-z])/g, arrowPhrase)
+      .replace(/\\to(?![A-Za-z])/g, arrowPhrase)
+      .replace(/\\land(?![A-Za-z])/g, ' and ')
+      .replace(/\\leftarrow(?![A-Za-z])/g, ' pulls left from ')
       .replace(/\\Delta(?![A-Za-z])/g, 'delta ')
+      .replace(/\\delta(?![A-Za-z])/g, 'partial ')
+      .replace(/\\Psi(?![A-Za-z])/g, 'water potential ')
+      .replace(/\\uparrow(?![A-Za-z])/g, ' increases ')
+      .replace(/\\downarrow(?![A-Za-z])/g, ' decreases ')
+      .replace(/\\;|\\,/g, ' ')
+      .replace(/\\\{|\\\}/g, '')
+      .replace(/\{,\}/g, ',')
+      .replace(/\\\$/g, '$')
       .replace(/\\lambda(?![A-Za-z])/g, 'lambda ')
       .replace(/\\Omega(?![A-Za-z])/g, ' ohms')
       .replace(/\\mu(?![A-Za-z])/g, 'micro')
@@ -333,7 +397,6 @@ export function stripByrneMarkup(expr, opts = {}) {
       .replace(/\\cdots(?![A-Za-z])/g, ' and so on ')
       .replace(/\\cdot(?![A-Za-z])/g, ' ')
       .replace(/\\times(?![A-Za-z])/g, ' times ')
-      .replace(/\\circ(?![A-Za-z])/g, ' degrees')
       .replace(/\\neq(?![A-Za-z])/g, ' does not equal ')
       .replace(/\\approx(?![A-Za-z])/g, ' is about ')
       .replace(/\\sim(?![A-Za-z])/g, ' about ')
@@ -377,6 +440,13 @@ export function stripByrneMarkup(expr, opts = {}) {
     .replace(/_\{([^{}]+)\}/g, ' $1')
     .replace(/_(\d+|[A-Za-z])(?=[A-Z])/g, ' $1 ')
     .replace(/_(\d+|[A-Za-z])/g, ' $1');
+
+  // Unwrap outer Byrne role tags that previously enclosed braced superscripts/subscripts (e.g. {moves:10^{-9}})
+  prev = '';
+  while (out !== prev) {
+    prev = out;
+    out = out.replace(/\{(?:given|blue|moves|red|stays|amber|yellow|proven|green):([^{}]*)\}/gi, '$1');
+  }
 
   return out
     .replace(/<=>|<->|⇌/g, ' is in equilibrium with ')
@@ -529,12 +599,12 @@ export function renderBoardTextSolutionHTML(spec = {}, timeline = null) {
       : (beat.kind === 'predict-gate' ? 'Predict first' : `Step ${beat.index + 1}`);
     if (beat.kind === 'predict-gate' && beat.predict) {
       const correctChoice = beat.predict.choices.find(c => c.isCorrect);
-      const choicesText = beat.predict.choices.map(c => esc(stripByrneMarkup(c.label))).join(' · ');
+      const choicesText = beat.predict.choices.map(c => renderByrneMathHTML(c.label)).join(' · ');
       return (
         `<li class="${cls}" data-step-index="${beat.index}">` +
         `  <div class="ab-text-head">` +
         `    <span class="ab-step-badge">${esc(badge)}</span>` +
-        `    <strong class="ab-text-label">${esc(beat.predict.prompt)}</strong>` +
+        `    <strong class="ab-text-label">${renderByrneMathHTML(beat.predict.prompt)}</strong>` +
         `  </div>` +
         `  <p class="ab-text-reason">Choices: ${choicesText}</p>` +
         `  <details class="ab-text-predict"><summary>Check the prediction</summary>` +
@@ -693,7 +763,7 @@ export function mountBoard(containerEl, spec = {}, opts = {}) {
       `<div class="ab-board-pane" data-ab-pane="board"${mode !== 'board' ? ' hidden' : ''}>`,
       `  <div class="ab-stage-grid${typeof activeSpec.renderDiagram === 'function' ? ' has-diagram' : ''}">`,
       typeof activeSpec.renderDiagram === 'function'
-        ? `    <div class="ab-diagram-card"><div class="ab-diagram-head"><span class="ab-kicker">Picture</span><div class="ab-key">${legendHTML}</div></div><div class="ab-diagram-slot" data-ab-diagram role="img" aria-label="${esc(diagramAria)}"></div></div>`
+        ? `    <div class="ab-diagram-card"><div class="ab-diagram-head"><span class="ab-kicker">Picture</span><div class="ab-key">${legendHTML}</div></div><div class="ab-diagram-slot" data-ab-diagram></div></div>`
         : '',
       `    <div class="ab-steps-card${stepsExpanded ? ' is-steps-expanded' : ''}" data-ab-steps-card>`,
       `      <div class="ab-steps-head"><span class="ab-kicker">Step by step</span><div class="ab-step-pills" role="group" aria-label="Jump to step">${stepPillsHTML}</div><div class="ab-steps-meta"><span class="ab-step-counter" data-ab-counter>1 / ${Math.max(1, timeline.count)}</span><button type="button" class="ab-steps-toggle" data-ab-steps-toggle aria-expanded="${stepsExpanded}">${stepsExpanded ? 'Hide steps ▴' : `All ${Math.max(1, timeline.count)} steps ▾`}</button></div></div>`,

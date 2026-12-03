@@ -148,51 +148,39 @@ struct WonderShowcaseStrip: View {
     let vignettes: [WonderVignette]
     let onOpenVignette: (WonderVignette) -> Void
 
-    @Environment(\.standardTheme) private var theme
-
-    var body: some View {
-        if !vignettes.isEmpty {
-            VStack(alignment: .leading, spacing: StandardSpacing.sm) {
-                Kicker("Figures worth poking · Tap any picture to jump straight in", muted: true)
-                ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(alignment: .top, spacing: StandardSpacing.md) {
-                        ForEach(vignettes) { item in
-                            vignetteCard(item)
-                        }
-                    }
-                    .padding(.vertical, 2)
-                }
-            }
+    private var bookKitVignettes: [BookKitWonderVignette] {
+        vignettes.map { item in
+            BookKitWonderVignette(
+                id: item.id,
+                chapterNumber: item.chapterNumber,
+                sectionCode: item.sectionCode,
+                widgetId: item.widgetId ?? "",
+                label: item.label,
+                caption: item.caption,
+                emblemKey: item.emblem.rawValue
+            )
         }
     }
 
-    private func vignetteCard(_ item: WonderVignette) -> some View {
-        Button {
-            onOpenVignette(item)
-        } label: {
-            VStack(alignment: .leading, spacing: StandardSpacing.xs) {
-                WonderEmblemCanvas(kind: item.emblem)
-                    .frame(height: 82)
-                    .frame(maxWidth: .infinity)
-                Text(item.caption)
-                    .patternedType(.readingSmall)
-                    .foregroundStyle(theme.ink)
-                    .lineLimit(3)
-                    .multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: StandardSpacing.xxs)
-                Text(item.label)
-                    .standardType(.uiCaption)
-                    .foregroundStyle(theme.brass)
-            }
-            .frame(width: 224, alignment: .topLeading)
-            .frame(minHeight: 176, alignment: .topLeading)
-            .paperCard(padding: StandardSpacing.sm)
-            .contentShape(Rectangle())
+    var body: some View {
+        if !vignettes.isEmpty {
+            BookKitWonderShowcaseStrip(
+                kicker: "FIGURES WORTH POKING · TAP ANY PICTURE TO JUMP STRAIGHT IN",
+                subtitle: "Explore a live figure directly inside the chapter.",
+                vignettes: bookKitVignettes,
+                emblemLayout: .wideBanner(height: 82),
+                onSelect: { selected in
+                    if let match = vignettes.first(where: { $0.id == selected.id }) {
+                        onOpenVignette(match)
+                    }
+                },
+                emblemBuilder: { item in
+                    WonderEmblemCanvas(
+                        kind: WonderVignette.EmblemKind(rawValue: item.emblemKey) ?? .aboutTurn
+                    )
+                }
+            )
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("\(item.label). \(item.caption)")
-        .accessibilityHint("Opens this figure in Chapter \(item.chapterNumber)")
     }
 }
 
