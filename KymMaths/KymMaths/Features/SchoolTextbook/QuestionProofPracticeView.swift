@@ -30,6 +30,7 @@ struct QuestionProofPracticeView: View {
     @State private var selectedFlawStepIndex: Int?
     @State private var flawScoreResult: SpotTheFlawScoreResult?
     @State private var showScratchpad = false
+    @State private var dockScratchpadBeside = false
     @State private var showModel = false
     @State private var showThinking = false
     @State private var pageWidth: CGFloat = 0
@@ -38,11 +39,16 @@ struct QuestionProofPracticeView: View {
     @State private var openWalkBack: WalkBack?
     @State private var showStuckSheet = false
     @State private var consecutiveMisses = 0
+    @State private var boardNarrator = ChapterAudioNarrator()
 
     /// The boxes whose words are handed in.
     private enum TypingBox: Hashable { case working, answer, thinking }
 
     private var isWide: Bool { pageWidth >= 860 }
+    private var canDockScratchpad: Bool { pageWidth >= 960 }
+    private var linkedChapterInvariant: String? {
+        store.seedPack.chapters.first(where: { $0.number == question.linkedChapter })?.intuitionToFormula.ahaInvariant
+    }
 
     private var walkBack: WalkBack? {
         store.pendingWalkBack.flatMap { $0.questionId == question.id ? $0 : nil }
@@ -83,11 +89,23 @@ struct QuestionProofPracticeView: View {
                 if isWide {
                     HStack(alignment: .top, spacing: StandardSpacing.xl) {
                         mainColumn
-                        VStack(alignment: .leading, spacing: StandardSpacing.lg) {
-                            hintLadder
-                            ladderNote
+                        if dockScratchpadBeside && canDockScratchpad {
+                            MathsScratchpadPanel(
+                                question: question,
+                                store: store,
+                                compactChrome: true,
+                                minPaperHeight: 460,
+                                onClose: { dockScratchpadBeside = false }
+                            )
+                            .id(question.id)
+                            .frame(width: 440)
+                        } else {
+                            VStack(alignment: .leading, spacing: StandardSpacing.lg) {
+                                hintLadder
+                                ladderNote
+                            }
+                            .frame(width: 340)
                         }
-                        .frame(width: 340)
                     }
                 } else {
                     mainColumn
@@ -108,8 +126,16 @@ struct QuestionProofPracticeView: View {
         .onChange(of: question.id) { _, _ in
             consecutiveMisses = 0
         }
+        .onDisappear {
+            boardNarrator.stop()
+        }
         .onChange(of: store.deepLinkTail, initial: true) { _, tail in
-            // `proof/<unit>/scratch` opens the scratchpad over the studio.
+            // `proof/<unit>/scratch` opens the modal scratchpad; `proof/<unit>/split-scratch` docks it beside on wide iPad.
+            if tail.first == "split-scratch" {
+                store.deepLinkTail = []
+                dockScratchpadBeside = true
+                return
+            }
             guard tail.first == "scratch" else { return }
             store.deepLinkTail = []
             showScratchpad = true
@@ -247,8 +273,20 @@ struct QuestionProofPracticeView: View {
             HStack(spacing: 0) {
                 Kicker("Your working")
                 Spacer()
-                ToolIconButton("Open the scratchpad", systemImage: "pencil") {
-                    showScratchpad = true
+                ToolIconButton(
+                    canDockScratchpad
+                        ? (dockScratchpadBeside ? "Hide side scratchpad" : "Scratchpad beside")
+                        : "Open the scratchpad",
+                    systemImage: "pencil",
+                    isOn: dockScratchpadBeside && canDockScratchpad
+                ) {
+                    if canDockScratchpad {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            dockScratchpadBeside.toggle()
+                        }
+                    } else {
+                        showScratchpad = true
+                    }
                 }
                 ToolIconButton("Take back the last line", systemImage: "arrow.uturn.backward") {
                     var parts = answerText.components(separatedBy: "\n")
@@ -476,6 +514,10 @@ struct QuestionProofPracticeView: View {
             if let board = WorkedExampleBoardCatalog.board(for: question) {
                 WorkedExampleBoardDisclosure(
                     board: board,
+                    marksAsAssisted: true,
+                    narrator: boardNarrator,
+                    chapterInvariant: linkedChapterInvariant,
+                    onAskAI: store.boardAskClaraHandler(chapterInvariant: linkedChapterInvariant),
                     onAssisted: { _ in
                         usedAssistanceInSession = true
                     }
@@ -740,6 +782,35 @@ struct QuestionProofPracticeView: View {
                 Text(diagnosis(eval.diagnosticCell, slipNamed: eval.mistake != nil))
                     .standardType(.uiHeadline)
                     .foregroundStyle(theme.ink)
+            }
+
+            if !eval.isPass,
+               let mistake = eval.mistake,
+               let mistakeBoard = WorkedExampleBoardCatalog.mistakeBoard(for: mistake.misconception, question: question) {
+                VStack(alignment: .leading, spacing: StandardSpacing.xs) {
+                    Kicker("See the slip in 5 seconds")
+                    WorkedExampleBoardDisclosure(
+                        board: mistakeBoard,
+                        customOpenLabel: mistakeBoard.ctaLabel ?? "See why that breaks",
+                        marksAsAssisted: false,
+                        narrator: boardNarrator,
+                        chapterInvariant: linkedChapterInvariant,
+                        onAskAI: store.boardAskClaraHandler(chapterInvariant: linkedChapterInvariant)
+                    )
+                    Text("Different numbers, same slip. Opening this does not count as help.")
+                        .standardType(.uiCaption)
+                        .foregroundStyle(theme.mute(theme.ink))
+                }
+                .padding(StandardSpacing.sm)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: StandardRadius.lg, style: .continuous)
+                        .fill(theme.patterned.sunkColor)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: StandardRadius.lg, style: .continuous)
+                        .strokeBorder(theme.hairline(), lineWidth: 1)
+                )
             }
 
             if let walkBack {

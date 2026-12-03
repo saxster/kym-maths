@@ -204,12 +204,9 @@ struct PatternedChapterScrollView: View {
                                 sectionHeading: section.heading,
                                 kind: .mistake
                             ),
-                            onSpeakBoardStep: { caption in
-                                reading.narrator.speak(text: caption, beatIndex: 0, beatId: section.id)
-                            },
-                            onStopBoardSpeech: {
-                                reading.narrator.stop()
-                            }
+                            narrator: reading.narrator,
+                            chapterInvariant: chapter.intuitionToFormula.ahaInvariant,
+                            onAskClaraAI: store.boardAskClaraHandler(chapterInvariant: chapter.intuitionToFormula.ahaInvariant)
                         )
                         .padding(.top, StandardSpacing.xs)
                     }

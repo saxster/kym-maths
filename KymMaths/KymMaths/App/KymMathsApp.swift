@@ -19,6 +19,7 @@ struct KymMathsApp: App {
                     // The iPad's lower pixel density makes the same point size read larger and
                     // looser than on iPhone, so iPad type runs 10% smaller.
                     .environment(\.padScale, DeviceIdiom.isPad ? 0.9 : 1)
+                    .modifier(DebugViewportModifier())
                     .standardThemeHost()
                     .onOpenURL { url in
                         store.openDeepLink(url)
@@ -133,9 +134,18 @@ struct KymMathsRootView: View {
             }
         }
         // The proof studio opens from Today, School book and Coach, so it hangs off the root.
+        // On iPadOS, full-screen presentation gives side-by-side Practice + Apple Pencil Split Scratchpad
+        // the full iPad width instead of clamping inside a narrow 704pt page sheet.
+        #if os(iOS)
+        .fullScreenCover(item: $store.activePracticeQuestion) { question in
+            QuestionProofPracticeView(question: question, store: store)
+                .modifier(DebugViewportModifier())
+        }
+        #else
         .sheet(item: $store.activePracticeQuestion) { question in
             QuestionProofPracticeView(question: question, store: store)
         }
+        #endif
         .sheet(isPresented: $store.showCalendarSheet) {
             CalendarHomeView(store: store)
                 .pageSizedSheet()
@@ -154,4 +164,50 @@ struct KymMathsRootView: View {
         }
         #endif
     }
+}
+
+/// Optional `#if DEBUG` viewport clamp (`-KymDebugViewport 620x1024`) so automated iPad Simulator
+/// verification can capture exact Split View and Portrait/Wide proportions reproducibly without overflow.
+private struct DebugViewportModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        #if DEBUG && os(iOS)
+        if let raw = UserDefaults.standard.string(forKey: "KymDebugViewport"),
+           let size = Self.parseSize(raw) {
+            GeometryReader { geo in
+                let clampedWidth = min(size.width, max(320, geo.size.width))
+                let clampedHeight = min(size.height, max(480, geo.size.height))
+                content
+                    .frame(width: clampedWidth, height: clampedHeight)
+                    .environment(\.horizontalSizeClass, clampedWidth < 680 ? .compact : .regular)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .onAppear {
+                        Self.requestOrientationIfNeeded(for: size)
+                    }
+            }
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
+    }
+
+    #if DEBUG && os(iOS)
+    private static func requestOrientationIfNeeded(for size: CGSize) {
+        let mask: UIInterfaceOrientationMask = size.width > size.height ? .landscapeRight : .portrait
+        for scene in UIApplication.shared.connectedScenes {
+            guard let windowScene = scene as? UIWindowScene else { continue }
+            windowScene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in }
+        }
+    }
+
+    private static func parseSize(_ raw: String) -> CGSize? {
+        let parts = raw.lowercased().split(separator: "x")
+        guard parts.count == 2,
+              let w = Double(parts[0]), let h = Double(parts[1]),
+              w >= 320, h >= 480
+        else { return nil }
+        return CGSize(width: w, height: h)
+    }
+    #endif
 }

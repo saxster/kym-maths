@@ -286,6 +286,16 @@ struct DailyFlowPlayerSheet: View {
                 selectedTermSymbol: $selectedTermSymbol
             )
 
+            if let board = WorkedExampleBoardCatalog.flagshipBoard(forChapter: plan.chapter.number, kind: .example) {
+                WorkedExampleBoardDisclosure(
+                    board: board,
+                    marksAsAssisted: false,
+                    narrator: narrator,
+                    chapterInvariant: plan.chapter.intuitionToFormula.ahaInvariant,
+                    onAskAI: store.boardAskClaraHandler(chapterInvariant: plan.chapter.intuitionToFormula.ahaInvariant)
+                )
+            }
+
             primaryRow("On to Spot the trap") {
                 go(to: .misconceptionImmunity, completing: .conceptDiscoveryBeat)
             }
@@ -338,6 +348,16 @@ struct DailyFlowPlayerSheet: View {
                     if let trap = eval.matchedTrap {
                         BuggyRuleTrapBanner(trap: trap)
                     }
+                }
+
+                if let mistakeBoard = WorkedExampleBoardCatalog.flagshipBoard(forChapter: plan.chapter.number, kind: .mistake) {
+                    WorkedExampleBoardDisclosure(
+                        board: mistakeBoard,
+                        marksAsAssisted: false,
+                        narrator: narrator,
+                        chapterInvariant: plan.chapter.intuitionToFormula.ahaInvariant,
+                        onAskAI: store.boardAskClaraHandler(chapterInvariant: plan.chapter.intuitionToFormula.ahaInvariant)
+                    )
                 }
             }
             .paperCard()

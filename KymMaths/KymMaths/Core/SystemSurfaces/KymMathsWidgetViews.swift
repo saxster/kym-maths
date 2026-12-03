@@ -72,10 +72,18 @@ public struct KymMathsTodayPlanMediumWidgetCard: View {
                 .foregroundStyle(Color.kymaiaInk)
                 .lineLimit(1)
 
-            Text("Due Card: \(snapshot.dueCardHeadline)")
-                .font(Typography.caption)
-                .foregroundStyle(Color.kymaiaMutedInk)
-                .lineLimit(2)
+            if let fuzzyCount = snapshot.fuzzyChaptersCount, fuzzyCount > 0,
+               let fuzzyLine = snapshot.fuzzyChapterHeadline, !fuzzyLine.isEmpty {
+                Text("Worth another look: \(fuzzyLine)")
+                    .font(Typography.caption)
+                    .foregroundStyle(Color.kymaiaWarning)
+                    .lineLimit(1)
+            } else {
+                Text("Due Card: \(snapshot.dueCardHeadline)")
+                    .font(Typography.caption)
+                    .foregroundStyle(Color.kymaiaMutedInk)
+                    .lineLimit(2)
+            }
 
             Spacer(minLength: 4)
 

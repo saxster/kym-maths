@@ -70,12 +70,9 @@ struct PatternedChapterStepView: View {
                         sectionHeading: beat.title,
                         kind: .mistake
                     ),
-                    onSpeakBoardStep: { caption in
-                        reading.narrator.speak(text: caption, beatIndex: beatIndex, beatId: beat.id)
-                    },
-                    onStopBoardSpeech: {
-                        reading.narrator.stop()
-                    }
+                    narrator: reading.narrator,
+                    chapterInvariant: chapter.intuitionToFormula.ahaInvariant,
+                    onAskClaraAI: store.boardAskClaraHandler(chapterInvariant: chapter.intuitionToFormula.ahaInvariant)
                 )
             }
 

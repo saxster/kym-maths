@@ -1,6 +1,12 @@
 import SwiftUI
+#if canImport(PencilKit) && os(iOS)
+import PencilKit
+import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 
-// MARK: - Scratchpad: paper, drawing stamps and the reader's own working for one question
+// MARK: - Scratchpad: paper, drawing stamps, PencilKit ink & v2 persistent working for one question
 
 enum MathsScratchpadStamp: String, CaseIterable, Identifiable, Sendable {
     case singaporeBar = "singapore_bar"
@@ -75,62 +81,232 @@ struct ScratchStroke: Equatable, Sendable {
     var ink: ScratchInk
 }
 
+struct SerializedScratchStroke: Codable, Equatable, Sendable {
+    var points: [[Double]]
+    var ink: String
+
+    init(stroke: ScratchStroke) {
+        self.points = stroke.points.map { [Double($0.x), Double($0.y)] }
+        self.ink = stroke.ink.rawValue
+    }
+
+    func toScratchStroke() -> ScratchStroke? {
+        let pts = points.compactMap { pair -> CGPoint? in
+            guard pair.count == 2 else { return nil }
+            return CGPoint(x: pair[0], y: pair[1])
+        }
+        guard pts.count >= 2 else { return nil }
+        return ScratchStroke(points: pts, ink: ScratchInk(rawValue: ink) ?? .ink)
+    }
+}
+
+/// Backwards-compatible v2 persistence envelope stored inside `ScratchpadRecord.drawingData`
+/// (zero SQLite migration). Legacy v1 UTF-8 plain text decodes cleanly into `notes`.
+struct ScratchpadPayload: Codable, Equatable, Sendable {
+    var version: Int = 2
+    var notes: String
+    var pkDrawingBase64: String?
+    var macStrokes: [SerializedScratchStroke]?
+    var canvasWidth: Double? = nil
+    var canvasHeight: Double? = nil
+
+    static func decode(from data: Data) -> ScratchpadPayload {
+        if let decoded = try? JSONDecoder().decode(ScratchpadPayload.self, from: data),
+           decoded.version >= 2 {
+            return decoded
+        }
+        let legacyText = String(data: data, encoding: .utf8) ?? ""
+        return ScratchpadPayload(version: 2, notes: legacyText, pkDrawingBase64: nil, macStrokes: nil)
+    }
+
+    func encode() -> Data {
+        (try? JSONEncoder().encode(self)) ?? Data(notes.utf8)
+    }
+}
+
+/// Renders a crisp composite PNG (`1000 × 640`) of paper + stamp + drawings + notes
+/// so saved scratchpads can be shared directly with Coach (`MathsCoachView`).
+@MainActor
+enum ScratchpadPreviewRenderer {
+    static func renderPNG(
+        paperStyle: String,
+        stamp: MathsScratchpadStamp?,
+        notes: String,
+        inkStrokes: [ScratchStroke],
+        pkDrawingData: Data? = nil,
+        sourceCanvasSize: CGSize? = nil,
+        size: CGSize = CGSize(width: 1000, height: 640)
+    ) -> Data {
+        let preview = ZStack(alignment: .topLeading) {
+            ScratchPaper(
+                style: paperStyle,
+                line: StandardTheme.parchment.hairline(),
+                accent: StandardTheme.parchment.brass.opacity(0.45)
+            )
+            MathsStampBlueprintCanvas(
+                stamp: stamp,
+                inkStrokes: inkStrokes,
+                activeInkStroke: [],
+                activeInk: .ink
+            )
+            #if canImport(PencilKit) && os(iOS)
+            if let pkDrawingData, let drawing = try? PKDrawing(data: pkDrawingData), !drawing.strokes.isEmpty {
+                let captureRect: CGRect = {
+                    if let sourceCanvasSize, sourceCanvasSize.width >= 100, sourceCanvasSize.height >= 100 {
+                        return CGRect(origin: .zero, size: sourceCanvasSize)
+                    }
+                    let bounds = drawing.bounds
+                    return CGRect(
+                        x: 0,
+                        y: 0,
+                        width: max(bounds.maxX + 24, size.width),
+                        height: max(bounds.maxY + 24, size.height)
+                    )
+                }()
+                let uiImg = drawing.image(from: captureRect, scale: 2.0)
+                Image(uiImage: uiImg)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: size.width, height: size.height, alignment: .topLeading)
+            }
+            #endif
+            if !notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text(notes)
+                    .patternedType(.hand)
+                    .foregroundStyle(StandardTheme.parchment.ink)
+                    .padding(.top, 52)
+                    .padding(.horizontal, StandardSpacing.lg)
+            }
+        }
+        .frame(width: size.width, height: size.height)
+        .background(StandardTheme.parchment.surface)
+        .environment(\.standardTheme, .parchment)
+        .environment(\.dynamicTypeSize, .large)
+        .environment(\.padScale, 1.0)
+
+        let renderer = ImageRenderer(content: preview)
+        renderer.scale = 1.0
+        #if canImport(UIKit)
+        return renderer.uiImage?.pngData() ?? Data()
+        #elseif canImport(AppKit)
+        guard let nsImage = renderer.nsImage,
+              let tiff = nsImage.tiffRepresentation,
+              let rep = NSBitmapImageRep(data: tiff),
+              let png = rep.representation(using: .png, properties: [:])
+        else { return Data() }
+        return png
+        #else
+        return Data()
+        #endif
+    }
+}
+
 struct MathsScratchpadView: View {
     let question: SchoolMathsQuestion
     @Bindable var store: AppStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.standardTheme) private var theme
+    @State private var sheetHeight: CGFloat = 0
+
+    var body: some View {
+        ScrollView {
+            MathsScratchpadPanel(
+                question: question,
+                store: store,
+                compactChrome: false,
+                minPaperHeight: max(420, sheetHeight - 340),
+                onClose: { dismiss() }
+            )
+            .padding(StandardSpacing.xl)
+        }
+        .readHeight($sheetHeight)
+        .background(theme.bg)
+    }
+}
+
+/// Reusable scratchpad panel used both inside the full-sheet `MathsScratchpadView`
+/// and docked side-by-side beside Practice Studio on wide iPad layouts (`pageWidth >= 960`).
+struct MathsScratchpadPanel: View {
+    let question: SchoolMathsQuestion
+    @Bindable var store: AppStore
+    var compactChrome: Bool = false
+    var minPaperHeight: CGFloat = 440
+    var onClose: (() -> Void)? = nil
+
     @Environment(\.standardTheme) private var theme
 
     @State private var paperStyle: String = "grid"
     @State private var selectedStamp: MathsScratchpadStamp? = .singaporeBar
     @State private var textScratchNotes: String = ""
     @State private var savedStrokeCount: Int = 0
-    @State private var isSketchMode: Bool = false
+    @State private var isSketchMode: Bool = true
+    @State private var isEraserActive: Bool = false
+    @State private var pencilOnly: Bool = false
     @State private var inkStrokes: [ScratchStroke] = []
     @State private var activeInkStroke: [CGPoint] = []
     @State private var currentInk: ScratchInk = .ink
-    @State private var sheetHeight: CGFloat = 0
+    @State private var pkDrawingData: Data? = nil
+    @State private var pkUndoToken: Int = 0
+    @State private var pkClearToken: Int = 0
+    @State private var pkReloadToken: Int = 0
+    @State private var paperWidth: CGFloat = 440
+    @State private var showClearConfirm: Bool = false
 
     private static let paperStyles: [(id: String, title: String)] = [
         ("grid", "Grid"), ("dots", "Dots"), ("lined", "Lined"), ("blank", "Blank"), ("cornell", "Cornell"),
     ]
-    /// The paper takes the height the header, stamps and footer leave, and never less than 420.
-    private var paperHeight: CGFloat { max(420, sheetHeight - 340) }
+
+    private var hasInk: Bool {
+        if !inkStrokes.isEmpty { return true }
+        if let pkDrawingData, !pkDrawingData.isEmpty { return true }
+        return false
+    }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: StandardSpacing.lg) {
-                header
-                paper
-                stamps
-                footer
-            }
-            .padding(StandardSpacing.xl)
+        VStack(alignment: .leading, spacing: compactChrome ? StandardSpacing.md : StandardSpacing.lg) {
+            header
+            paper
+            stamps
+            footer
         }
-        .readHeight($sheetHeight)
-        .background(theme.bg)
         .onAppear(perform: load)
+        .onChange(of: question.id) { _, _ in
+            load()
+        }
+        .confirmationDialog("Clear all drawings on this scratchpad?", isPresented: $showClearConfirm, titleVisibility: .visible) {
+            Button("Clear drawings", role: .destructive) {
+                inkStrokes.removeAll()
+                activeInkStroke.removeAll()
+                pkDrawingData = nil
+                pkClearToken += 1
+            }
+            Button("Keep drawings", role: .cancel) {}
+        }
     }
 
     // MARK: Header
 
     private var header: some View {
-        HStack(alignment: .bottom, spacing: StandardSpacing.lg) {
+        HStack(alignment: .bottom, spacing: StandardSpacing.md) {
             VStack(alignment: .leading, spacing: StandardSpacing.xs) {
                 Kicker("Scratchpad · Topic \(question.topicCode)")
-                Text("Think on paper")
-                    .standardType(.display)
-                    .foregroundStyle(theme.ink)
-                    .accessibilityAddTraits(.isHeader)
-                Text(question.prompt)
-                    .patternedType(.readingDefault)
-                    .foregroundStyle(theme.mute(theme.ink))
-                    .fixedSize(horizontal: false, vertical: true)
+                if !compactChrome {
+                    Text("Think on paper")
+                        .standardType(.display)
+                        .foregroundStyle(theme.ink)
+                        .accessibilityAddTraits(.isHeader)
+                    Text(question.prompt)
+                        .patternedType(.readingDefault)
+                        .foregroundStyle(theme.mute(theme.ink))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
             VStack(alignment: .trailing, spacing: StandardSpacing.xxs) {
-                Kicker("Paper", muted: true)
+                if !compactChrome {
+                    Kicker("Paper", muted: true)
+                }
                 FlowLayout(spacing: StandardSpacing.xs) {
                     ForEach(Self.paperStyles, id: \.id) { style in
                         PatternedChip(style.title, isSelected: paperStyle == style.id) {
@@ -138,13 +314,15 @@ struct MathsScratchpadView: View {
                         }
                     }
                 }
-                .frame(maxWidth: 420)
+                .frame(maxWidth: compactChrome ? 260 : 420)
             }
             .fixedSize(horizontal: false, vertical: true)
         }
         .overlay(alignment: .topTrailing) {
-            SheetCloseButton { dismiss() }
-                .offset(x: StandardSpacing.sm, y: -StandardSpacing.lg)
+            if let onClose {
+                SheetCloseButton(action: onClose)
+                    .offset(x: StandardSpacing.sm, y: compactChrome ? -StandardSpacing.xs : -StandardSpacing.lg)
+            }
         }
     }
 
@@ -163,6 +341,19 @@ struct MathsScratchpadView: View {
             .allowsHitTesting(false)
 
             if isSketchMode {
+                #if canImport(PencilKit) && os(iOS)
+                MathsPencilKitCanvas(
+                    questionId: question.id,
+                    reloadToken: pkReloadToken,
+                    drawingData: $pkDrawingData,
+                    inkColor: currentInk.color(theme),
+                    isEraserActive: $isEraserActive,
+                    pencilOnly: pencilOnly,
+                    undoToken: pkUndoToken,
+                    clearToken: pkClearToken
+                )
+                .accessibilityLabel("Apple Pencil drawing area")
+                #else
                 Color.clear
                     .contentShape(Rectangle())
                     .gesture(
@@ -178,6 +369,7 @@ struct MathsScratchpadView: View {
                             }
                     )
                     .accessibilityLabel("Drawing area")
+                #endif
             } else {
                 TextEditor(text: $textScratchNotes)
                     .scrollContentBackground(.hidden)
@@ -188,14 +380,15 @@ struct MathsScratchpadView: View {
                     .accessibilityLabel("Your working")
             }
         }
-        .frame(height: paperHeight)
+        .frame(height: minPaperHeight)
+        .readWidth($paperWidth)
         .background(theme.surface)
         .clipShape(RoundedRectangle(cornerRadius: StandardRadius.xl, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: StandardRadius.xl, style: .continuous)
                 .strokeBorder(theme.hairline(), lineWidth: 1)
         )
-        .overlay(alignment: .topTrailing) { toolbar.padding(StandardSpacing.md) }
+        .overlay(alignment: .topTrailing) { toolbar.padding(StandardSpacing.sm) }
         .overlay(alignment: .bottomLeading) {
             if let stamp = selectedStamp {
                 Text(stamp.hint)
@@ -218,6 +411,7 @@ struct MathsScratchpadView: View {
             ForEach(ScratchInk.allCases) { ink in
                 Button {
                     currentInk = ink
+                    isEraserActive = false
                     isSketchMode = true
                 } label: {
                     Circle()
@@ -225,20 +419,41 @@ struct MathsScratchpadView: View {
                         .frame(width: 18, height: 18)
                         .overlay(
                             Circle()
-                                .strokeBorder(theme.ink, lineWidth: currentInk == ink && isSketchMode ? 2 : 0)
+                                .strokeBorder(theme.ink, lineWidth: currentInk == ink && isSketchMode && !isEraserActive ? 2 : 0)
                                 .padding(-4)
                         )
-                        .frame(width: 36, height: StandardAccessibility.touchTarget)
+                        .frame(width: StandardAccessibility.touchTarget, height: StandardAccessibility.touchTarget)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(ink.name)
-                .accessibilityAddTraits(currentInk == ink ? .isSelected : [])
+                .accessibilityAddTraits(currentInk == ink && !isEraserActive ? .isSelected : [])
             }
+            #if canImport(PencilKit) && os(iOS)
+            ToolIconButton(
+                isEraserActive ? "Eraser active. Switch to pen" : "Eraser",
+                systemImage: "eraser",
+                isOn: isEraserActive && isSketchMode
+            ) {
+                isSketchMode = true
+                isEraserActive.toggle()
+            }
+            ToolIconButton(
+                pencilOnly ? "Apple Pencil only (palm rejection on)" : "Allow finger and Apple Pencil",
+                systemImage: pencilOnly ? "pencil.and.scribble" : "hand.draw",
+                isOn: pencilOnly
+            ) {
+                pencilOnly.toggle()
+            }
+            #endif
             ToolIconButton("Undo the last line", systemImage: "arrow.uturn.backward") {
+                #if canImport(PencilKit) && os(iOS)
+                pkUndoToken += 1
+                #else
                 if !inkStrokes.isEmpty { inkStrokes.removeLast() }
+                #endif
             }
-            .disabled(inkStrokes.isEmpty)
+            .disabled(!hasInk)
         }
         .padding(.horizontal, StandardSpacing.xs)
         .background(Capsule().fill(theme.surface))
@@ -261,40 +476,82 @@ struct MathsScratchpadView: View {
     }
 
     private var footer: some View {
-        HStack(alignment: .center, spacing: StandardSpacing.sm) {
-            Text(savedStrokeCount > 0
-                 ? "Saved. Your typed working stays with this question for next time."
-                 : "Your typed working saves with this question. Drawings are for thinking and are not kept.")
-                .standardType(.uiBody)
-                .foregroundStyle(theme.mute(theme.ink))
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: StandardSpacing.sm) {
+                footerNote
+                footerActions
+            }
+            VStack(alignment: .leading, spacing: StandardSpacing.xs) {
+                footerNote
+                footerActions
+            }
+        }
+    }
+
+    private var footerNote: some View {
+        Text(savedStrokeCount > 0
+             ? "Saved. Your typed working and drawings stay with this question."
+             : "Your typed working and drawings both save with this question for next time.")
+            .standardType(.uiBody)
+            .foregroundStyle(theme.mute(theme.ink))
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var footerActions: some View {
+        HStack(spacing: StandardSpacing.xs) {
             Button("Clear ink") {
-                inkStrokes.removeAll()
+                showClearConfirm = true
             }
             .buttonStyle(OutlineButtonStyle())
-            .disabled(inkStrokes.isEmpty)
-            Button {
-                save()
-            } label: {
-                HStack(spacing: StandardSpacing.xs) {
-                    Text("Save working")
-                    Image(systemName: "arrow.right")
+            .disabled(!hasInk)
+
+            if compactChrome {
+                Button("Save working") {
+                    save()
                 }
+                .buttonStyle(OutlineButtonStyle())
+            } else {
+                Button {
+                    save()
+                } label: {
+                    HStack(spacing: StandardSpacing.xs) {
+                        Text("Save working")
+                        Image(systemName: "arrow.right")
+                    }
+                }
+                .buttonStyle(InkButtonStyle())
             }
-            .buttonStyle(InkButtonStyle())
         }
     }
 
     private func save() {
-        let data = Data(textScratchNotes.utf8)
-        let totalCount = max(1, textScratchNotes.count + inkStrokes.count)
+        let serializedStrokes = inkStrokes.map(SerializedScratchStroke.init(stroke:))
+        let canvasSize = CGSize(width: max(200, paperWidth), height: max(200, minPaperHeight))
+        let payload = ScratchpadPayload(
+            version: 2,
+            notes: textScratchNotes,
+            pkDrawingBase64: pkDrawingData?.base64EncodedString(),
+            macStrokes: serializedStrokes.isEmpty ? nil : serializedStrokes,
+            canvasWidth: Double(canvasSize.width),
+            canvasHeight: Double(canvasSize.height)
+        )
+        let data = payload.encode()
+        let previewPNG = ScratchpadPreviewRenderer.renderPNG(
+            paperStyle: paperStyle,
+            stamp: selectedStamp,
+            notes: textScratchNotes,
+            inkStrokes: inkStrokes,
+            pkDrawingData: pkDrawingData,
+            sourceCanvasSize: canvasSize
+        )
+        let totalCount = max(1, textScratchNotes.count + inkStrokes.count + (pkDrawingData == nil ? 0 : 1))
         store.saveScratchpad(
             questionId: question.id,
             paperStyle: paperStyle,
             stampKind: selectedStamp?.rawValue,
             drawingData: data,
-            previewPNGData: Data(),
+            previewPNGData: previewPNG,
             strokeCount: totalCount
         )
         savedStrokeCount = totalCount
@@ -302,16 +559,134 @@ struct MathsScratchpadView: View {
 
     private func load() {
         paperStyle = store.defaultScratchpadPaperStyle
-        if let existing = store.loadScratchpad(questionId: question.id),
-           let savedText = String(data: existing.drawingData, encoding: .utf8) {
-            textScratchNotes = savedText
+        selectedStamp = .singaporeBar
+        inkStrokes = []
+        activeInkStroke = []
+        pkDrawingData = nil
+        textScratchNotes = ""
+        savedStrokeCount = 0
+
+        if let existing = store.loadScratchpad(questionId: question.id) {
+            let payload = ScratchpadPayload.decode(from: existing.drawingData)
+            textScratchNotes = payload.notes
             paperStyle = existing.paperStyle
-            if let kind = existing.stampKind {
-                selectedStamp = MathsScratchpadStamp(rawValue: kind)
+            selectedStamp = existing.stampKind.flatMap(MathsScratchpadStamp.init(rawValue:))
+            if let b64 = payload.pkDrawingBase64, let raw = Data(base64Encoded: b64) {
+                pkDrawingData = raw
+            }
+            if let savedStrokes = payload.macStrokes {
+                inkStrokes = savedStrokes.compactMap { $0.toScratchStroke() }
+            }
+            savedStrokeCount = existing.strokeCount
+        }
+        pkReloadToken += 1
+    }
+}
+
+#if canImport(PencilKit) && os(iOS)
+private struct MathsPencilKitCanvas: UIViewRepresentable {
+    let questionId: String
+    let reloadToken: Int
+    @Binding var drawingData: Data?
+    let inkColor: Color
+    @Binding var isEraserActive: Bool
+    let pencilOnly: Bool
+    let undoToken: Int
+    let clearToken: Int
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(drawingData: $drawingData, isEraserActive: $isEraserActive)
+    }
+
+    func makeUIView(context: Context) -> PKCanvasView {
+        let view = PKCanvasView()
+        view.backgroundColor = .clear
+        view.isOpaque = false
+        view.drawingPolicy = pencilOnly ? .pencilOnly : .anyInput
+        view.tool = makeTool()
+        view.delegate = context.coordinator
+        let interaction = UIPencilInteraction()
+        interaction.delegate = context.coordinator
+        view.addInteraction(interaction)
+        applyStoredDrawing(to: view, context: context)
+        context.coordinator.loadedQuestionId = questionId
+        context.coordinator.lastReloadToken = reloadToken
+        context.coordinator.lastUndoToken = undoToken
+        context.coordinator.lastClearToken = clearToken
+        return view
+    }
+
+    func updateUIView(_ uiView: PKCanvasView, context: Context) {
+        uiView.drawingPolicy = pencilOnly ? .pencilOnly : .anyInput
+        uiView.tool = makeTool()
+
+        if context.coordinator.loadedQuestionId != questionId || context.coordinator.lastReloadToken != reloadToken {
+            context.coordinator.loadedQuestionId = questionId
+            context.coordinator.lastReloadToken = reloadToken
+            context.coordinator.lastUndoToken = undoToken
+            context.coordinator.lastClearToken = clearToken
+            applyStoredDrawing(to: uiView, context: context)
+            return
+        }
+        if context.coordinator.lastUndoToken != undoToken {
+            context.coordinator.lastUndoToken = undoToken
+            uiView.undoManager?.undo()
+            return
+        }
+        if context.coordinator.lastClearToken != clearToken {
+            context.coordinator.lastClearToken = clearToken
+            context.coordinator.isProgrammaticUpdate = true
+            uiView.drawing = PKDrawing()
+            context.coordinator.isProgrammaticUpdate = false
+            return
+        }
+    }
+
+    private func applyStoredDrawing(to canvas: PKCanvasView, context: Context) {
+        context.coordinator.isProgrammaticUpdate = true
+        if let drawingData, let restored = try? PKDrawing(data: drawingData) {
+            canvas.drawing = restored
+        } else {
+            canvas.drawing = PKDrawing()
+        }
+        context.coordinator.isProgrammaticUpdate = false
+    }
+
+    private func makeTool() -> PKTool {
+        if isEraserActive {
+            return PKEraserTool(.vector)
+        }
+        return PKInkingTool(.pen, color: UIColor(inkColor), width: 3.0)
+    }
+
+    final class Coordinator: NSObject, PKCanvasViewDelegate, UIPencilInteractionDelegate {
+        @Binding var drawingData: Data?
+        @Binding var isEraserActive: Bool
+        var isProgrammaticUpdate = false
+        var loadedQuestionId = ""
+        var lastReloadToken = -1
+        var lastUndoToken = 0
+        var lastClearToken = 0
+
+        init(drawingData: Binding<Data?>, isEraserActive: Binding<Bool>) {
+            _drawingData = drawingData
+            _isEraserActive = isEraserActive
+        }
+
+        func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
+            guard !isProgrammaticUpdate else { return }
+            let drawing = canvasView.drawing
+            drawingData = drawing.strokes.isEmpty ? nil : drawing.dataRepresentation()
+        }
+
+        func pencilInteractionDidTap(_ interaction: UIPencilInteraction) {
+            Task { @MainActor in
+                isEraserActive.toggle()
             }
         }
     }
 }
+#endif
 
 // MARK: - Paper
 

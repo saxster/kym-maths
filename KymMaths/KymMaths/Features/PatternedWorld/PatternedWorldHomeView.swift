@@ -66,14 +66,31 @@ struct PatternedWorldHomeView: View {
             }
         }
         .onAppear {
-            // Another room (or a `chapter/<n>` link) that picked a chapter lands in it; the room's
-            // own sidebar entry, with nothing picked yet, lands in the library.
-            if store.selectedChapterNumber != 0 || store.deepLinkTail.contains("read") {
-                isReadingChapter = true
-            }
+            syncChapterNavigation()
+        }
+        .onChange(of: store.pendingChapterSectionId) { _, _ in
+            syncChapterNavigation()
+        }
+        .onChange(of: store.deepLinkTail) { _, _ in
+            syncChapterNavigation()
         }
         .onDisappear {
             reading.narrator.stop()
+        }
+    }
+
+    private func syncChapterNavigation() {
+        if let sectionId = store.pendingChapterSectionId {
+            store.pendingChapterSectionId = nil
+            reading.open(chapter: store.selectedChapterNumber, store: store, targetSectionId: sectionId)
+            isReadingChapter = true
+            return
+        }
+        // Another room (or a `chapter/<n>` / `chapter/<n>/review` link) lands directly in the chapter.
+        if store.selectedChapterNumber != 0
+            || store.deepLinkTail.contains("read")
+            || store.deepLinkTail.contains("review") {
+            isReadingChapter = true
         }
     }
 }
@@ -230,7 +247,7 @@ struct PatternedLibraryView: View {
         }
         .background(theme.bg)
         .sheet(item: $reviewGuideChapter) { ch in
-            ChapterReviewGuideSheet(chapter: ch) { sectionId in
+            ChapterReviewGuideSheet(chapter: ch, learnerName: store.learnerDisplayName) { sectionId in
                 openChapter(ch.number, sectionId)
             }
         }

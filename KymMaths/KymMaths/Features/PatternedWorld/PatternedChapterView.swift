@@ -70,9 +70,27 @@ struct PatternedChapterView: View {
         }
         .background(theme.bg)
         .sheet(isPresented: $showReviewGuide) {
-            ChapterReviewGuideSheet(chapter: chapter) { sectionId in
+            ChapterReviewGuideSheet(chapter: chapter, learnerName: store.learnerDisplayName) { sectionId in
                 reading.readingMode = .fullChapterScroll
                 reading.pendingScrollTarget = sectionId
+            }
+        }
+        .onChange(of: store.deepLinkTail, initial: true) { _, tail in
+            if tail.contains("review") {
+                store.deepLinkTail.removeAll { $0 == "review" }
+                showReviewGuide = true
+            }
+            if tail.contains("board") {
+                store.deepLinkTail.removeAll { $0 == "board" }
+                let targetSection = chapter.sections.first(where: { section in
+                    WorkedExampleBoardCatalog.board(chapterNumber: chapter.number, sectionHeading: section.heading)?.hasPredictGate == true
+                }) ?? chapter.sections.first(where: { section in
+                    WorkedExampleBoardCatalog.board(chapterNumber: chapter.number, sectionHeading: section.heading) != nil
+                })
+                if let targetSection {
+                    reading.readingMode = .fullChapterScroll
+                    reading.pendingScrollTarget = targetSection.id
+                }
             }
         }
         .onChange(of: store.selectedChapterNumber) {

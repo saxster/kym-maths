@@ -7,8 +7,9 @@ struct TeachingStepsView: View {
     let terms: [FormulaTermMapping]
     var workedExampleBoard: WorkedExampleBoardDescriptor? = nil
     var misconceptionBoard: WorkedExampleBoardDescriptor? = nil
-    var onSpeakBoardStep: ((String) -> Void)? = nil
-    var onStopBoardSpeech: (() -> Void)? = nil
+    var narrator: ChapterAudioNarrator? = nil
+    var chapterInvariant: String? = nil
+    var onAskClaraAI: ((String, BoardStepContext) async -> String?)? = nil
 
     @Environment(\.conceptLibrary) private var library
 
@@ -18,10 +19,11 @@ struct TeachingStepsView: View {
             ForEach(Array(steps.enumerated()), id: \.element.id) { index, step in
                 TeachingStepRow(step: step, text: PatternedBook.byrneMarked(step.text, terms: terms),
                                 linked: linkedBefore[index],
-                                workedExampleBoard: step.kind == .example ? workedExampleBoard : nil,
-                                misconceptionBoard: step.kind == .mistake ? misconceptionBoard : nil,
-                                onSpeakBoardStep: onSpeakBoardStep,
-                                onStopBoardSpeech: onStopBoardSpeech)
+                                workedExampleBoard: (step.kind == .example || step.kind == .turn) ? workedExampleBoard : nil,
+                                misconceptionBoard: (step.kind == .mistake || step.kind == .turn) ? misconceptionBoard : nil,
+                                narrator: narrator,
+                                chapterInvariant: chapterInvariant,
+                                onAskClaraAI: onAskClaraAI)
             }
         }
     }
@@ -33,8 +35,9 @@ private struct TeachingStepRow: View {
     let linked: Set<String>
     var workedExampleBoard: WorkedExampleBoardDescriptor? = nil
     var misconceptionBoard: WorkedExampleBoardDescriptor? = nil
-    var onSpeakBoardStep: ((String) -> Void)? = nil
-    var onStopBoardSpeech: (() -> Void)? = nil
+    var narrator: ChapterAudioNarrator? = nil
+    var chapterInvariant: String? = nil
+    var onAskClaraAI: ((String, BoardStepContext) async -> String?)? = nil
 
     @Environment(\.standardTheme) private var theme
     @State private var typed = ""
@@ -91,6 +94,18 @@ private struct TeachingStepRow: View {
                             .patternedType(.readingDefault)
                             .foregroundStyle(marking.isCorrect ? theme.patterned.provenColor : theme.patterned.assistedColor)
                             .fixedSize(horizontal: false, vertical: true)
+                        if !marking.isCorrect, let helpBoard = misconceptionBoard ?? workedExampleBoard {
+                            WorkedExampleBoardDisclosure(
+                                board: helpBoard,
+                                customOpenLabel: helpBoard.kind == .mistake
+                                    ? (helpBoard.ctaLabel ?? "See why the tempting slip breaks")
+                                    : "Replay with new numbers",
+                                marksAsAssisted: false,
+                                narrator: narrator,
+                                chapterInvariant: chapterInvariant,
+                                onAskAI: onAskClaraAI
+                            )
+                        }
                     }
                 }
             }
@@ -120,8 +135,9 @@ private struct TeachingStepRow: View {
                 if let misconceptionBoard {
                     WorkedExampleBoardDisclosure(
                         board: misconceptionBoard,
-                        onSpeakStep: onSpeakBoardStep,
-                        onStopSpeaking: onStopBoardSpeech
+                        narrator: narrator,
+                        chapterInvariant: chapterInvariant,
+                        onAskAI: onAskClaraAI
                     )
                 }
             }
@@ -140,8 +156,9 @@ private struct TeachingStepRow: View {
                 if let workedExampleBoard {
                     WorkedExampleBoardDisclosure(
                         board: workedExampleBoard,
-                        onSpeakStep: onSpeakBoardStep,
-                        onStopSpeaking: onStopBoardSpeech
+                        narrator: narrator,
+                        chapterInvariant: chapterInvariant,
+                        onAskAI: onAskClaraAI
                     )
                 }
             }

@@ -736,14 +736,20 @@ struct CPAManipulativeSandboxCard: View {
 @Observable
 public final class ChapterAudioNarrator: NSObject, AVSpeechSynthesizerDelegate {
     public private(set) var isSpeaking: Bool = false
+    public private(set) var isPaused: Bool = false
     public private(set) var activeBeatIndex: Int = 0
     public private(set) var currentBeatId: String? = nil
     public private(set) var activeWatchStepIndex: Int = 0
     public private(set) var lastSpokenText: String = ""
+    public private(set) var activeOwnerID: String? = nil
     public var playbackSpeedMultiplier: Float = 1.0
 
     private let synthesizer = AVSpeechSynthesizer()
     private let allowsHardwareSpeech: Bool
+    private var speechGeneration: UInt64 = 0
+    private var onNaturalFinish: (() -> Void)?
+    private var onActiveOwnerPreempted: (() -> Void)?
+    private var activeUtterance: AVSpeechUtterance?
 
     public init(allowsHardwareSpeech: Bool = true) {
         self.allowsHardwareSpeech = allowsHardwareSpeech
@@ -751,7 +757,7 @@ public final class ChapterAudioNarrator: NSObject, AVSpeechSynthesizerDelegate {
         self.synthesizer.delegate = self
     }
 
-    public static let availableSpeeds: [Float] = [1.0, 1.25, 1.5]
+    public static let availableSpeeds: [Float] = [0.75, 1.0, 1.25, 1.5]
 
     public func cycleSpeed() {
         if let idx = Self.availableSpeeds.firstIndex(of: playbackSpeedMultiplier) {
@@ -761,19 +767,54 @@ public final class ChapterAudioNarrator: NSObject, AVSpeechSynthesizerDelegate {
         }
     }
 
+    /// Claims narration ownership for an interactive surface (such as a synced Byrne board).
+    /// If another surface currently owns playback, its `onPreempt` callback fires immediately so
+    /// two boards in full-scroll mode never race over shared audio.
+    public func claimOwner(id: String, onPreempt: @escaping () -> Void) {
+        if let existing = activeOwnerID, existing != id {
+            let preempt = onActiveOwnerPreempted
+            activeOwnerID = nil
+            onActiveOwnerPreempted = nil
+            stop()
+            preempt?()
+        }
+        activeOwnerID = id
+        onActiveOwnerPreempted = onPreempt
+    }
+
+    public func releaseOwner(id: String) {
+        guard activeOwnerID == id else { return }
+        activeOwnerID = nil
+        onActiveOwnerPreempted = nil
+    }
+
     public func speak(
         text: String,
         beatIndex: Int = 0,
         beatId: String? = nil,
-        watchStepIndex: Int = 0
+        watchStepIndex: Int = 0,
+        ownerID: String? = nil,
+        onFinished: (() -> Void)? = nil
     ) {
         let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { return }
-        stop()
+        if let existing = activeOwnerID, existing != ownerID {
+            let preempt = onActiveOwnerPreempted
+            activeOwnerID = nil
+            onActiveOwnerPreempted = nil
+            stop()
+            preempt?()
+        } else {
+            stop()
+        }
+        speechGeneration &+= 1
+        let gen = speechGeneration
         activeBeatIndex = beatIndex
         currentBeatId = beatId
         activeWatchStepIndex = watchStepIndex
         lastSpokenText = cleaned
+        onNaturalFinish = onFinished
+        isPaused = false
         isSpeaking = true
 
         guard allowsHardwareSpeech else { return }
@@ -784,7 +825,7 @@ public final class ChapterAudioNarrator: NSObject, AVSpeechSynthesizerDelegate {
                 rate: playbackSpeedMultiplier,
                 allowsHardwareSpeech: allowsHardwareSpeech
             ) { [weak self] in
-                self?.handleUtteranceDidFinish()
+                self?.handleUtteranceDidFinish(generation: gen)
             }
             return
         }
@@ -795,6 +836,7 @@ public final class ChapterAudioNarrator: NSObject, AVSpeechSynthesizerDelegate {
             AVSpeechUtteranceMaximumSpeechRate,
             max(AVSpeechUtteranceMinimumSpeechRate, baseRate * playbackSpeedMultiplier)
         )
+        activeUtterance = utterance
         synthesizer.speak(utterance)
     }
 
@@ -816,6 +858,26 @@ public final class ChapterAudioNarrator: NSObject, AVSpeechSynthesizerDelegate {
         }
     }
 
+    public func pause() {
+        guard isSpeaking else { return }
+        if allowsHardwareSpeech && synthesizer.isSpeaking {
+            _ = synthesizer.pauseSpeaking(at: .word)
+            isPaused = true
+            isSpeaking = false
+        } else {
+            stop()
+        }
+    }
+
+    public func resume() {
+        guard isPaused else { return }
+        if allowsHardwareSpeech && synthesizer.isPaused {
+            _ = synthesizer.continueSpeaking()
+            isPaused = false
+            isSpeaking = true
+        }
+    }
+
     public func advanceWatchStep(totalSteps: Int) {
         guard totalSteps > 0 else {
             activeWatchStepIndex = 0
@@ -824,16 +886,34 @@ public final class ChapterAudioNarrator: NSObject, AVSpeechSynthesizerDelegate {
         activeWatchStepIndex = (activeWatchStepIndex + 1) % totalSteps
     }
 
-    public func handleUtteranceDidFinish() {
+    public func handleUtteranceDidFinish(generation: UInt64? = nil) {
+        if let generation, generation != speechGeneration { return }
+        activeUtterance = nil
         isSpeaking = false
+        isPaused = false
+        let callback = onNaturalFinish
+        onNaturalFinish = nil
+        callback?()
+    }
+
+    public func handleUtteranceDidCancel(generation: UInt64? = nil) {
+        if let generation, generation != speechGeneration { return }
+        activeUtterance = nil
+        isSpeaking = false
+        isPaused = false
+        onNaturalFinish = nil
     }
 
     public func stop() {
+        speechGeneration &+= 1
+        onNaturalFinish = nil
+        activeUtterance = nil
         KymLiveStaticTextNarrator.shared.stop()
-        if allowsHardwareSpeech && synthesizer.isSpeaking {
+        if allowsHardwareSpeech && (synthesizer.isSpeaking || synthesizer.isPaused) {
             synthesizer.stopSpeaking(at: .immediate)
         }
         isSpeaking = false
+        isPaused = false
     }
 
     nonisolated public func speechSynthesizer(
@@ -841,7 +921,8 @@ public final class ChapterAudioNarrator: NSObject, AVSpeechSynthesizerDelegate {
         didFinish utterance: AVSpeechUtterance
     ) {
         Task { @MainActor [weak self] in
-            self?.handleUtteranceDidFinish()
+            guard let self, self.activeUtterance === utterance else { return }
+            self.handleUtteranceDidFinish(generation: self.speechGeneration)
         }
     }
 
@@ -850,7 +931,8 @@ public final class ChapterAudioNarrator: NSObject, AVSpeechSynthesizerDelegate {
         didCancel utterance: AVSpeechUtterance
     ) {
         Task { @MainActor [weak self] in
-            self?.handleUtteranceDidFinish()
+            guard let self, self.activeUtterance === utterance else { return }
+            self.handleUtteranceDidCancel(generation: self.speechGeneration)
         }
     }
 }

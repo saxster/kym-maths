@@ -183,6 +183,7 @@ final class AppStore {
     var stageGoalReachedByChapter: [Int: Bool] = [:]
     var stageSnapshots: [StageSnapshotRecord] = []
     var pendingStagePreset: StagePreset?
+    var pendingChapterSectionId: String?
 
     // Reactive Database State
     var proofsByQuestionId: [String: QuestionProofRecord] = [:]
@@ -264,6 +265,17 @@ final class AppStore {
         rebuildMinimalLessonTree()
         #if DEBUG
         EuclidDebugLaunch.apply(to: self)
+        // `-KymSeedFuzzyCh 5` seeds a sample "Still fuzzy" chapter for QA screenshot runs.
+        if let rawFuzzy = UserDefaults.standard.string(forKey: "KymSeedFuzzyCh"),
+           let chNum = Int(rawFuzzy) {
+            saveCalloutResponse(
+                calloutId: ChapterPulse.calloutId(for: chNum),
+                chapterNumber: chNum,
+                text: ChapterPulse.stillFuzzy.rawValue,
+                confidencePercent: ChapterPulse.stillFuzzy.confidencePercent,
+                isUnlockedOverride: true
+            )
+        }
         // `-KymDeepLink school/3` opens a deep link at launch, so screenshot scripts skip the simulator's open-URL prompt.
         if let link = UserDefaults.standard.string(forKey: "KymDeepLink"), let url = URL(string: "kymmaths://\(link)") {
             openDeepLink(url)
@@ -736,6 +748,121 @@ final class AppStore {
         seedPack.chapters.filter { ch in
             calloutResponses[ChapterPulse.calloutId(for: ch.number)]?.responseText == ChapterPulse.stillFuzzy.rawValue
         }
+    }
+
+    func fuzzyReviewQueueResult(now: Date = .now, limit: Int = 2) -> FuzzyChapterReviewQueue.QueueResult {
+        FuzzyChapterReviewQueue.dueItems(
+            chapters: visiblePatternedWorldChapters,
+            calloutResponses: calloutResponses,
+            boards: WorkedExampleBoardCatalog.all,
+            now: now,
+            limit: limit
+        )
+    }
+
+    func fuzzyReviewItems(now: Date = .now, limit: Int = 2) -> [FuzzyChapterReviewItem] {
+        fuzzyReviewQueueResult(now: now, limit: limit).items
+    }
+
+    func recordFuzzyChapterRevisited(_ chapterNumber: Int, now: Date = .now) {
+        let key = FuzzyChapterReviewQueue.revisitCalloutId(for: chapterNumber)
+        let pulse = calloutResponses[ChapterPulse.calloutId(for: chapterNumber)]
+        let existing = calloutResponses[key]
+        // If the learner re-marked this chapter "Still fuzzy" after the previous revisit cycle,
+        // reset the revisit count to 0 so the fresh cycle starts on the 1-day interval.
+        let isFreshFuzzyCycle: Bool = {
+            guard let pulse, let existing else { return false }
+            return pulse.updatedAt > existing.updatedAt
+        }()
+        let current = isFreshFuzzyCycle ? 0 : (Int(existing?.responseText ?? "") ?? 0)
+        saveFuzzyMetadataCallout(id: key, chapterNumber: chapterNumber, text: String(current + 1), now: now)
+    }
+
+    func markFuzzyChapterClearer(_ chapterNumber: Int) {
+        saveCalloutResponse(
+            calloutId: ChapterPulse.calloutId(for: chapterNumber),
+            chapterNumber: chapterNumber,
+            text: ChapterPulse.madeSense.rawValue,
+            confidencePercent: ChapterPulse.madeSense.confidencePercent,
+            isUnlockedOverride: true
+        )
+    }
+
+    func snoozeFuzzyChapterForToday(_ chapterNumber: Int, now: Date = .now) {
+        let key = FuzzyChapterReviewQueue.snoozeCalloutId(for: chapterNumber)
+        saveFuzzyMetadataCallout(
+            id: key,
+            chapterNumber: chapterNumber,
+            text: FuzzyChapterReviewQueue.dayKey(for: now),
+            now: now
+        )
+    }
+
+    private func saveFuzzyMetadataCallout(id: String, chapterNumber: Int, text: String, now: Date) {
+        let record = CalloutResponseRecord(
+            id: id,
+            chapterNumber: chapterNumber,
+            responseText: text,
+            isUnlocked: true,
+            updatedAt: now,
+            thinkingWhileReading: "",
+            confidencePercent: 50
+        )
+        do {
+            try db.saveCalloutResponse(record)
+        } catch {
+            #if DEBUG
+            print("[KymMaths] Failed to persist fuzzy review metadata \(id): \(error)")
+            #endif
+        }
+        refreshState()
+    }
+
+    func boardAskClaraHandler(chapterInvariant: String?) -> @Sendable (String, BoardStepContext) async -> String? {
+        { [weak self] question, step in
+            guard let self else { return nil }
+            return await self.askClaraAboutBoardStep(
+                question: question,
+                step: step,
+                chapterInvariant: chapterInvariant
+            )
+        }
+    }
+
+    func askClaraAboutBoardStep(
+        question: String,
+        step: BoardStepContext,
+        chapterInvariant: String?
+    ) async -> String? {
+        let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        guard aiFeaturePolicy != .localOnly else { return nil }
+        let systemInstruction = """
+        You are Clara, a warm British English (en-GB) maths coach sitting beside a 12-year-old learner.
+        Answer in 2 short plain sentences (max 35 words total). Use "maths", "brackets", "trapezium". No exclamation marks, no jargon.
+        Board: \(step.boardTitle). Active Step \(step.stepIndex + 1) of \(step.stepCount): \(step.label).
+        Math shown: \(step.plainMath). Step reason: \(step.plainReason). Say it back: \(step.sayBack).
+        Chapter rule: \(chapterInvariant ?? "").
+        """
+        let context = AIRequestContext.learnerDialogue(
+            feature: .chat,
+            interaction: .tutoringDialogue,
+            requestedStyle: requestedGuidanceStyle,
+            learnerText: trimmed
+        )
+        guard let raw = try? await aiRouter.generateLearnerFacingText(
+            prompt: "Learner asks about Step \(step.stepIndex + 1): \"\(trimmed)\"",
+            systemInstruction: systemInstruction,
+            provider: defaultAIProvider,
+            model: nil,
+            useGrounding: false,
+            requestContext: context
+        ) else {
+            return nil
+        }
+        let cleaned = NarrationGuard.audit(raw, topic: step.boardTitle).sanitizedText
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? nil : cleaned
     }
 
     func markChapterRead(chapterNumber: Int, fraction: Double, incrementCounters: Bool = true) {

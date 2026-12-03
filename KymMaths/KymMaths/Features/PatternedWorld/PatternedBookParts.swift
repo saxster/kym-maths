@@ -97,6 +97,7 @@ enum PatternedBook {
                 !$0.id.hasPrefix("debate-")
                     && !ChapterPulse.isPulseCalloutId($0.id)
                     && !ChapterPulse.isInterrogationCalloutId($0.id)
+                    && !FuzzyChapterReviewQueue.isFuzzyMetadataCalloutId($0.id)
             }
             .filter { !placeholders.contains($0.responseText) && !$0.responseText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             .max { $0.updatedAt < $1.updatedAt }?

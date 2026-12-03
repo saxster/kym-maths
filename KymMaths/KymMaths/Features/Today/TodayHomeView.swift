@@ -20,6 +20,10 @@ struct TodayHomeView: View {
     @State private var contentWidth: CGFloat = 0
     /// The family the fact sprint sheet opens on, while it is open.
     @State private var sprintFamily: FactFamily? = nil
+    /// Chapter opened directly in the 1-page review guide from the gentle "Still fuzzy" queue.
+    @State private var fuzzyReviewGuideChapter: PatternedWorldChapter? = nil
+    /// Fuzzy chapter opened in the focused micro-board replay sheet.
+    @State private var fuzzyReplayItem: FuzzyChapterReviewItem? = nil
 
     var body: some View {
         let plan = DailyFlowSessionEngine.buildPlan(
@@ -56,6 +60,9 @@ struct TodayHomeView: View {
                     )
 
                     warmUpBand
+
+                    fuzzyReviewBand
+                        .id("fuzzy")
 
                     if contentWidth >= 880 {
                         HStack(alignment: .top, spacing: StandardSpacing.lg) {
@@ -99,15 +106,25 @@ struct TodayHomeView: View {
                 .frame(maxWidth: .infinity)
             }
             .task {
-                // `today/below` opens the room scrolled to the glances, for screenshots.
-                guard store.deepLinkTail.first == "below" else { return }
+                // `today/below` opens the room scrolled to the glances; `today/fuzzy` scrolls to the gentle review queue.
+                guard let target = store.deepLinkTail.first, target == "below" || target == "fuzzy" else { return }
                 try? await Task.sleep(for: .milliseconds(500))
-                proxy.scrollTo("glance", anchor: .top)
+                proxy.scrollTo(target == "fuzzy" ? "fuzzy" : "glance", anchor: .top)
             }
         }
         .background(theme.bg.ignoresSafeArea())
         .sheet(item: $sprintFamily) { family in
             FactSprintSheet(store: store, family: family)
+        }
+        .sheet(item: $fuzzyReviewGuideChapter) { chapter in
+            ChapterReviewGuideSheet(chapter: chapter, learnerName: store.learnerDisplayName) { sectionId in
+                store.selectedChapterNumber = chapter.number
+                store.pendingChapterSectionId = sectionId
+                store.activeRoom = .patternedWorld
+            }
+        }
+        .sheet(item: $fuzzyReplayItem) { item in
+            FuzzyChapterBoardSheet(item: item, store: store)
         }
         .onChange(of: store.deepLinkTail, initial: true) { _, tail in
             // `today/sprint` opens the next fact sprint, for screenshots.
@@ -175,6 +192,93 @@ struct TodayHomeView: View {
             }
         }
         .paperCard(padding: StandardSpacing.md)
+    }
+
+    // MARK: Worth another look ("Still fuzzy" spaced review queue)
+
+    @ViewBuilder private var fuzzyReviewBand: some View {
+        let queue = store.fuzzyReviewQueueResult()
+        if !queue.items.isEmpty {
+            VStack(alignment: .leading, spacing: StandardSpacing.sm) {
+                HStack(alignment: .firstTextBaseline, spacing: StandardSpacing.sm) {
+                    Kicker("Worth another look")
+                    Spacer(minLength: StandardSpacing.xs)
+                    Text(queue.totalFuzzyCount == 1 ? "1 chapter felt fuzzy" : "\(queue.totalFuzzyCount) chapters felt fuzzy")
+                        .standardType(.uiCaption)
+                        .foregroundStyle(theme.mute(theme.ink))
+                }
+                Text("Open its 1-page review guide or replay a short board whenever you are ready.")
+                    .patternedType(.readingSmall)
+                    .foregroundStyle(theme.mute(theme.ink))
+                    .fixedSize(horizontal: false, vertical: true)
+
+                ForEach(Array(queue.items.enumerated()), id: \.element.id) { idx, item in
+                    if idx > 0 {
+                        Rectangle().fill(theme.hairline()).frame(height: 1)
+                    }
+                    fuzzyReviewRow(item)
+                }
+
+                if queue.totalFuzzyCount > queue.items.count {
+                    Text("\(queue.totalFuzzyCount - queue.items.count) more resting quietly until later.")
+                        .standardType(.uiCaption)
+                        .foregroundStyle(theme.mute(theme.ink))
+                }
+            }
+            .paperCard(padding: StandardSpacing.md)
+        }
+    }
+
+    private func fuzzyReviewRow(_ item: FuzzyChapterReviewItem) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: StandardSpacing.sm) {
+                fuzzyRowText(item)
+                Spacer(minLength: StandardSpacing.sm)
+                fuzzyRowActions(item)
+            }
+            VStack(alignment: .leading, spacing: StandardSpacing.xs) {
+                fuzzyRowText(item)
+                fuzzyRowActions(item)
+            }
+        }
+        .padding(.vertical, StandardSpacing.xxs)
+    }
+
+    private func fuzzyRowText(_ item: FuzzyChapterReviewItem) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("Chapter \(item.chapter.number) · \(item.chapter.title)")
+                .standardType(.uiHeadline)
+                .foregroundStyle(theme.ink)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(item.chapter.hookSummary)
+                .patternedType(.readingSmall)
+                .foregroundStyle(theme.mute(theme.ink))
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func fuzzyRowActions(_ item: FuzzyChapterReviewItem) -> some View {
+        FlowLayout(spacing: StandardSpacing.xs) {
+            Button("Review guide") {
+                store.recordFuzzyChapterRevisited(item.chapter.number)
+                fuzzyReviewGuideChapter = item.chapter
+            }
+            .buttonStyle(OutlineButtonStyle())
+
+            if item.microBoard != nil {
+                Button("Replay board") {
+                    store.recordFuzzyChapterRevisited(item.chapter.number)
+                    fuzzyReplayItem = item
+                }
+                .buttonStyle(OutlineButtonStyle())
+            }
+
+            Button("Later") {
+                store.snoozeFuzzyChapterForToday(item.chapter.number)
+            }
+            .buttonStyle(TextLinkButtonStyle(arrow: false))
+        }
     }
 
     private func sprintChip(_ family: FactFamily, score: Int?) -> some View {
@@ -928,5 +1032,75 @@ struct AnyButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         _makeBody(configuration)
+    }
+}
+
+/// Focused sheet for replaying a "Still fuzzy" chapter's flagship board directly from Today,
+/// with a gentle "Feels clearer now" button that clears the fuzzy pulse.
+private struct FuzzyChapterBoardSheet: View {
+    let item: FuzzyChapterReviewItem
+    @Bindable var store: AppStore
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.standardTheme) private var theme
+    @State private var narrator = ChapterAudioNarrator()
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: StandardSpacing.lg) {
+                HStack(alignment: .top, spacing: StandardSpacing.md) {
+                    VStack(alignment: .leading, spacing: StandardSpacing.xxs) {
+                        Kicker("Chapter \(item.chapter.number) · Worth another look")
+                        Text(item.chapter.title)
+                            .standardType(.display)
+                            .foregroundStyle(theme.ink)
+                        Text(item.chapter.hookSummary)
+                            .patternedType(.readingSmall)
+                            .foregroundStyle(theme.mute(theme.ink))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: StandardSpacing.sm)
+                    SheetCloseButton {
+                        narrator.stop()
+                        dismiss()
+                    }
+                }
+
+                if let board = item.microBoard {
+                    WorkedExampleBoardDisclosure(
+                        board: board,
+                        marksAsAssisted: false,
+                        initiallyExpanded: true,
+                        narrator: narrator,
+                        chapterInvariant: item.chapter.intuitionToFormula.ahaInvariant,
+                        onAskAI: store.boardAskClaraHandler(chapterInvariant: item.chapter.intuitionToFormula.ahaInvariant)
+                    )
+                }
+
+                HStack(spacing: StandardSpacing.sm) {
+                    Button("Feels clearer now") {
+                        narrator.stop()
+                        store.markFuzzyChapterClearer(item.chapter.number)
+                        dismiss()
+                    }
+                    .buttonStyle(OutlineButtonStyle())
+
+                    Button("Open the chapter") {
+                        narrator.stop()
+                        store.selectedChapterNumber = item.chapter.number
+                        store.pendingChapterSectionId = item.chapter.sections.first?.id
+                        store.activeRoom = .patternedWorld
+                        dismiss()
+                    }
+                    .buttonStyle(TextLinkButtonStyle())
+                }
+            }
+            .padding(StandardSpacing.xl)
+        }
+        .background(theme.bg)
+        .pageSizedSheet()
+        .onDisappear {
+            narrator.stop()
+        }
     }
 }

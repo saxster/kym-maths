@@ -14,6 +14,8 @@ struct KymMathsSystemSnapshot: Codable, Equatable, Sendable {
     let nextDeadlineTitle: String
     let nextDeadlineDate: Date?
     let deepLinkURLString: String
+    var fuzzyChaptersCount: Int? = nil
+    var fuzzyChapterHeadline: String? = nil
 }
 
 enum SystemSurfaceSnapshotStore {
@@ -36,6 +38,8 @@ enum SystemSurfaceSnapshotStore {
         let due = store.dueFSRSCards
         let headline = due.first?.frontPrompt ?? "All spaced-retrieval cards reviewed for today!"
         let deadline = store.nextSchoolDeadline
+        let fuzzy = store.fuzzyReviewQueueResult()
+        let fuzzyHeadline = fuzzy.items.first.map { "Ch \($0.chapter.number) · \($0.chapter.title)" }
 
         let snapshot = KymMathsSystemSnapshot(
             generatedAt: Date(),
@@ -48,7 +52,9 @@ enum SystemSurfaceSnapshotStore {
             totalQuestionsCount: store.seedPack.schoolQuestions.count,
             nextDeadlineTitle: deadline?.title ?? "Cambridge Stage 8 Checkpoint Prep",
             nextDeadlineDate: deadline?.dueAt,
-            deepLinkURLString: "kymmaths://today"
+            deepLinkURLString: "kymmaths://today",
+            fuzzyChaptersCount: fuzzy.totalFuzzyCount,
+            fuzzyChapterHeadline: fuzzyHeadline
         )
 
         if let data = try? JSONEncoder().encode(snapshot) {
