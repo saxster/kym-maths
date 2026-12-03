@@ -196,7 +196,11 @@ private struct ConceptCardPage: View {
                 .patternedType(.question)
                 .foregroundStyle(theme.ink)
                 .fixedSize(horizontal: false, vertical: true)
-            AnswerCheckRow(typed: $stop.typed, typing: $typing) {
+            AnswerCheckRow(
+                typed: $stop.typed,
+                typing: $typing,
+                typingHints: AnswerTypingGuide.hints(for: card.check.answerKey, expectedText: card.check.answer)
+            ) {
                 stop.marking = card.check.answerKey.mark(stop.typed)
             }
             .onChange(of: stop.typed) { stop.marking = nil }

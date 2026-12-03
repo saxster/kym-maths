@@ -290,9 +290,11 @@ struct MathsSettingsSheet: View {
             )
             plainToggle(
                 "Open the horizon chapters",
-                detail: "Adds Ch 0 (sets and logic), Ch 12 (the unit circle), Ch 15 (Bayes' rule), Ch 17–18 (calculus) and Ch 20 (2×2 matrices).",
+                detail: "Adds Ch 0 (sets and logic), Ch 12 (the unit circle), Ch 16 (Bayes' rule), Ch 17–18 (calculus) and Ch 20 (2×2 matrices).",
                 isOn: $store.enableAdvancedHorizonModules
             )
+
+            stillFuzzySummary
 
             coachPreferences
 
@@ -331,6 +333,23 @@ struct MathsSettingsSheet: View {
             RoundedRectangle(cornerRadius: StandardRadius.xl, style: .continuous)
                 .fill(theme.patterned.sunkColor)
         )
+    }
+
+    @ViewBuilder private var stillFuzzySummary: some View {
+        let fuzzy = store.stillFuzzyChapters
+        if !fuzzy.isEmpty {
+            VStack(alignment: .leading, spacing: StandardSpacing.xs) {
+                Kicker("Chapters \(store.learnerDisplayName) marked still fuzzy")
+                ForEach(fuzzy) { ch in
+                    Text("Ch \(ch.number) · \(ch.title)")
+                        .standardType(.uiBody)
+                        .foregroundStyle(theme.ink)
+                }
+            }
+            .padding(StandardSpacing.sm)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: StandardRadius.md, style: .continuous).fill(theme.surface))
+        }
     }
 
     private var apiKeys: some View {

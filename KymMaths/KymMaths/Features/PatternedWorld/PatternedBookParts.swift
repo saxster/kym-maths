@@ -92,7 +92,12 @@ enum PatternedBook {
     static func latestOwnWords(in chapters: Set<Int>, responses: [String: CalloutResponseRecord]) -> String? {
         let placeholders: Set<String> = ["Verified beat reasoning", "Locked prediction", "Verified checkpoint"]
         return responses.values
-            .filter { chapters.contains($0.chapterNumber) && !$0.id.hasPrefix("debate-") }
+            .filter { chapters.contains($0.chapterNumber) }
+            .filter {
+                !$0.id.hasPrefix("debate-")
+                    && !ChapterPulse.isPulseCalloutId($0.id)
+                    && !ChapterPulse.isInterrogationCalloutId($0.id)
+            }
             .filter { !placeholders.contains($0.responseText) && !$0.responseText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             .max { $0.updatedAt < $1.updatedAt }?
             .responseText
@@ -397,6 +402,100 @@ enum ChapterStage: Int, CaseIterable {
         case .proseInsight, .calloutGate: self = .notice
         case .interactiveLabAndFormula: self = .write
         case .misconceptionDebate, .chapterSynthesis: self = .prove
+        }
+    }
+}
+
+/// Anchored sections for whole-chapter scroll mode (`PatternedChapterScrollView`), so the top-bar
+/// stages stay tappable and scroll-aware on iOS 17+ / macOS 14+.
+enum ScrollStage: String, CaseIterable, Identifiable, Sendable {
+    case opening = "part-opening"
+    case picture = "part-picture"
+    case debate = "part-debate"
+    case sections = "part-sections"
+    case checks = "part-checks"
+
+    static let coordinateSpaceName = "chapterScroll"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .opening: "Opening"
+        case .picture: "Picture"
+        case .debate: "Debate"
+        case .sections: "Sections"
+        case .checks: "Checks"
+        }
+    }
+}
+
+/// Typed end-of-chapter confidence pulse stored in existing `calloutResponses` (zero schema migration).
+enum ChapterPulse: String, CaseIterable, Sendable {
+    case madeSense = "made_sense"
+    case stillFuzzy = "still_fuzzy"
+
+    static let calloutPrefix = "pulse-ch"
+    static let interrogationPrefix = "interrogation-"
+
+    static func calloutId(for chapterNumber: Int) -> String {
+        "\(calloutPrefix)\(chapterNumber)"
+    }
+
+    static func isPulseCalloutId(_ id: String) -> Bool {
+        id.hasPrefix("pulse-")
+    }
+
+    static func isInterrogationCalloutId(_ id: String) -> Bool {
+        id.hasPrefix(interrogationPrefix)
+    }
+
+    var title: String {
+        switch self {
+        case .madeSense: "Made sense"
+        case .stillFuzzy: "Still fuzzy"
+        }
+    }
+
+    var confidencePercent: Int {
+        switch self {
+        case .madeSense: 95
+        case .stillFuzzy: 35
+        }
+    }
+}
+
+/// Shared end-of-chapter pulse controls used by both whole-chapter scroll and step-by-step views.
+struct ChapterPulsePills: View {
+    @Bindable var store: AppStore
+    let chapterNumber: Int
+
+    @Environment(\.standardTheme) private var theme
+
+    private var selected: ChapterPulse? {
+        guard let raw = store.calloutResponses[ChapterPulse.calloutId(for: chapterNumber)]?.responseText else {
+            return nil
+        }
+        return ChapterPulse(rawValue: raw)
+    }
+
+    var body: some View {
+        FlowLayout(spacing: StandardSpacing.sm) {
+            Text("How did this chapter feel?")
+                .patternedType(.readingSmall)
+                .foregroundStyle(theme.mute(theme.ink))
+                .padding(.vertical, StandardSpacing.xs)
+            ForEach(ChapterPulse.allCases, id: \.self) { pulse in
+                PatternedChip(pulse.title, isSelected: selected == pulse) {
+                    store.saveCalloutResponse(
+                        calloutId: ChapterPulse.calloutId(for: chapterNumber),
+                        chapterNumber: chapterNumber,
+                        text: pulse.rawValue,
+                        confidencePercent: pulse.confidencePercent,
+                        isUnlockedOverride: true
+                    )
+                }
+            }
         }
     }
 }

@@ -334,7 +334,10 @@ struct QuestionProofPracticeView: View {
                     .background(RoundedRectangle(cornerRadius: StandardRadius.lg, style: .continuous).fill(theme.surface))
                     .overlay(RoundedRectangle(cornerRadius: StandardRadius.lg, style: .continuous).strokeBorder(theme.ink, lineWidth: 1.5))
                     .accessibilityLabel("Answer")
-                AnswerReadsAs(typed: finalAnswer)
+                AnswerReadsAs(
+                    typed: finalAnswer,
+                    typingHints: AnswerTypingGuide.hints(for: question.answerKey, expectedText: question.modelAnswer)
+                )
             }
             .frame(maxWidth: 260)
 
@@ -460,7 +463,7 @@ struct QuestionProofPracticeView: View {
     // MARK: Help that counts
 
     private var workedExampleCard: some View {
-        VStack(alignment: .leading, spacing: StandardSpacing.xs) {
+        VStack(alignment: .leading, spacing: StandardSpacing.sm) {
             HStack {
                 Kicker("Worked example")
                 Spacer()
@@ -470,6 +473,14 @@ struct QuestionProofPracticeView: View {
                 .patternedType(.readingDefault)
                 .foregroundStyle(theme.ink)
                 .fixedSize(horizontal: false, vertical: true)
+            if let board = WorkedExampleBoardCatalog.board(for: question) {
+                WorkedExampleBoardDisclosure(
+                    board: board,
+                    onAssisted: { _ in
+                        usedAssistanceInSession = true
+                    }
+                )
+            }
         }
         .paperCard(padding: StandardSpacing.md)
     }

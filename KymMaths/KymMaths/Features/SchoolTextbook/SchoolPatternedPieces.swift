@@ -56,24 +56,63 @@ struct ToolIconButton: View {
 }
 
 /// How the marker read a typed answer, under the answer box, so a misreading such as n2 for n² shows
-/// before she checks. Nothing shows for a plain number or for words.
+/// before she checks. When `typingHints` are provided, also shows a quiet "How to type this" popover
+/// even before she starts typing.
 struct AnswerReadsAs: View {
     @Environment(\.standardTheme) private var theme
     let typed: String
+    var typingHints: [TypingHint] = []
+
+    @State private var showTypingHelp = false
 
     var body: some View {
-        if let reading = AnswerExpression.readsAs(typed) {
-            HStack(alignment: .firstTextBaseline, spacing: StandardSpacing.xs) {
-                Text("Reads as")
-                    .standardType(.uiCaption)
-                    .foregroundStyle(theme.mute(theme.ink))
-                Text(reading)
-                    .patternedType(.readingSmall, measured: false)
-                    .foregroundStyle(theme.ink)
-                    .fixedSize(horizontal: false, vertical: true)
+        let reading = AnswerExpression.readsAs(typed)
+        if reading != nil || !typingHints.isEmpty {
+            HStack(alignment: .firstTextBaseline, spacing: StandardSpacing.sm) {
+                if let reading {
+                    HStack(alignment: .firstTextBaseline, spacing: StandardSpacing.xs) {
+                        Text("Reads as")
+                            .standardType(.uiCaption)
+                            .foregroundStyle(theme.mute(theme.ink))
+                        Text(reading)
+                            .patternedType(.readingSmall, measured: false)
+                            .foregroundStyle(theme.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Reads as \(reading)")
+                }
+                if !typingHints.isEmpty {
+                    Button("How to type this") {
+                        showTypingHelp.toggle()
+                    }
+                    .buttonStyle(TextLinkButtonStyle(arrow: false))
+                    .popover(isPresented: $showTypingHelp) {
+                        VStack(alignment: .leading, spacing: StandardSpacing.sm) {
+                            Kicker("How to type this")
+                            ForEach(typingHints) { hint in
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: StandardSpacing.xs) {
+                                        Text(hint.label)
+                                            .standardType(.uiHeadline)
+                                            .foregroundStyle(theme.ink)
+                                        Text(hint.example)
+                                            .standardType(.uiCaption)
+                                            .foregroundStyle(theme.brass)
+                                    }
+                                    Text(hint.note)
+                                        .patternedType(.readingSmall)
+                                        .foregroundStyle(theme.mute(theme.ink))
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                        }
+                        .padding(StandardSpacing.md)
+                        .frame(minWidth: 240, maxWidth: 320, alignment: .leading)
+                        .background(theme.surface)
+                    }
+                }
             }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Reads as \(reading)")
         }
     }
 }
@@ -85,6 +124,7 @@ struct AnswerCheckRow: View {
     var typing: FocusState<Bool>.Binding
     /// False on a page that already has its one filled button, such as a chapter's "Your turn".
     var filled = true
+    var typingHints: [TypingHint] = []
     let check: () -> Void
 
     private var isEmpty: Bool { typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -92,7 +132,7 @@ struct AnswerCheckRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: StandardSpacing.xxs) {
             field
-            AnswerReadsAs(typed: typed)
+            AnswerReadsAs(typed: typed, typingHints: typingHints)
         }
     }
 

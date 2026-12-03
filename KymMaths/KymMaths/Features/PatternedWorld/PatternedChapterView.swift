@@ -16,6 +16,8 @@ struct PatternedChapterView: View {
     @State private var showDeskQuietField = false
     @State private var deskQuietDraft = ""
     @State private var deskTutorReply: String?
+    @State private var showReviewGuide = false
+    @State private var activeScrollStage: ScrollStage = .opening
     /// The part of the whole-chapter page a contents row asked to scroll to.
     @State private var scrollTarget: String?
 
@@ -43,17 +45,40 @@ struct PatternedChapterView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .readWidth($width)
                 }
+                .coordinateSpace(name: ScrollStage.coordinateSpaceName)
+                .onPreferenceChange(ScrollStagePositionsKey.self) { positions in
+                    guard reading.readingMode == .fullChapterScroll, !positions.isEmpty else { return }
+                    let current = ScrollStage.allCases.last { stage in
+                        (positions[stage] ?? .greatestFiniteMagnitude) <= 120
+                    } ?? .opening
+                    if current != activeScrollStage {
+                        activeScrollStage = current
+                    }
+                }
                 .onChange(of: scrollTarget) { _, target in
                     guard let target else { return }
                     withAnimation { proxy.scrollTo(target, anchor: .top) }
                     scrollTarget = nil
                 }
+                .onAppear {
+                    consumePendingScrollTarget(using: proxy)
+                }
+                .onChange(of: reading.pendingScrollTarget) { _, _ in
+                    consumePendingScrollTarget(using: proxy)
+                }
             }
         }
         .background(theme.bg)
+        .sheet(isPresented: $showReviewGuide) {
+            ChapterReviewGuideSheet(chapter: chapter) { sectionId in
+                reading.readingMode = .fullChapterScroll
+                reading.pendingScrollTarget = sectionId
+            }
+        }
         .onChange(of: store.selectedChapterNumber) {
             reading.activeBeatIndex = 0
             deskTutorReply = nil
+            activeScrollStage = .opening
         }
     }
 
@@ -128,29 +153,64 @@ struct PatternedChapterView: View {
             .layoutPriority(-1)
     }
 
-    private var stages: some View {
-        let current = ChapterStage(currentBeat.kind)
-        return HStack(spacing: StandardSpacing.md) {
-            ForEach(ChapterStage.allCases, id: \.self) { stage in
-                let isDone = stage.rawValue < current.rawValue
-                let isNow = stage == current
-                HStack(spacing: StandardSpacing.xxs + 2) {
-                    Circle()
-                        .fill(isDone ? theme.patterned.provenColor : (isNow ? theme.ink : theme.faint(theme.ink)))
-                        .frame(width: 6, height: 6)
-                    Text(stage.title)
-                        .standardType(isNow ? .uiHeadline : .uiBody)
-                        .foregroundStyle(isNow || isDone ? theme.ink : theme.faint(theme.ink))
+    @ViewBuilder private var stages: some View {
+        if reading.readingMode == .fullChapterScroll {
+            HStack(spacing: StandardSpacing.sm) {
+                ForEach(ScrollStage.allCases) { stage in
+                    let isNow = stage == activeScrollStage
+                    Button {
+                        activeScrollStage = stage
+                        scrollTarget = stage.rawValue
+                    } label: {
+                        HStack(spacing: StandardSpacing.xxs + 2) {
+                            Circle()
+                                .fill(isNow ? theme.ink : theme.faint(theme.ink))
+                                .frame(width: 6, height: 6)
+                            Text(stage.title)
+                                .standardType(isNow ? .uiHeadline : .uiBody)
+                                .foregroundStyle(isNow ? theme.ink : theme.mute(theme.ink))
+                        }
+                        .frame(minHeight: StandardAccessibility.touchTarget)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Jump to \(stage.title)")
+                    .accessibilityAddTraits(isNow ? .isSelected : [])
                 }
             }
+            .fixedSize()
+        } else {
+            let current = ChapterStage(currentBeat.kind)
+            HStack(spacing: StandardSpacing.md) {
+                ForEach(ChapterStage.allCases, id: \.self) { stage in
+                    let isDone = stage.rawValue < current.rawValue
+                    let isNow = stage == current
+                    HStack(spacing: StandardSpacing.xxs + 2) {
+                        Circle()
+                            .fill(isDone ? theme.patterned.provenColor : (isNow ? theme.ink : theme.faint(theme.ink)))
+                            .frame(width: 6, height: 6)
+                        Text(stage.title)
+                            .standardType(isNow ? .uiHeadline : .uiBody)
+                            .foregroundStyle(isNow || isDone ? theme.ink : theme.faint(theme.ink))
+                    }
+                }
+            }
+            .fixedSize()
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Stage: \(current.title)")
         }
-        .fixedSize()
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Stage: \(current.title)")
     }
 
     private var listenButtons: some View {
         HStack(spacing: StandardSpacing.xs) {
+            if hideChapterContents {
+                Button("Review guide") {
+                    showReviewGuide = true
+                }
+                .buttonStyle(OutlineButtonStyle())
+                .accessibilityLabel("Open chapter review guide")
+            }
+
             Button(hideChapterContents ? "Show contents" : "Full width") {
                 withAnimation(.easeInOut(duration: 0.2)) {
                     hideChapterContents.toggle()
@@ -209,6 +269,22 @@ struct PatternedChapterView: View {
                 .labelsHidden()
             }
             .padding(.top, StandardSpacing.md)
+
+            Button("Review guide") {
+                showReviewGuide = true
+            }
+            .buttonStyle(OutlineButtonStyle())
+            .accessibilityLabel("Open chapter review guide")
+            .padding(.top, StandardSpacing.sm)
+        }
+    }
+
+    private func consumePendingScrollTarget(using proxy: ScrollViewProxy) {
+        guard let pending = reading.pendingScrollTarget else { return }
+        reading.pendingScrollTarget = nil
+        Task { @MainActor in
+            await Task.yield()
+            withAnimation { proxy.scrollTo(pending, anchor: .top) }
         }
     }
 

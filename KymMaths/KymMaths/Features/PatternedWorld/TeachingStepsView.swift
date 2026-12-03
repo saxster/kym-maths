@@ -5,6 +5,10 @@ import SwiftUI
 struct TeachingStepsView: View {
     let steps: [TeachingStep]
     let terms: [FormulaTermMapping]
+    var workedExampleBoard: WorkedExampleBoardDescriptor? = nil
+    var misconceptionBoard: WorkedExampleBoardDescriptor? = nil
+    var onSpeakBoardStep: ((String) -> Void)? = nil
+    var onStopBoardSpeech: (() -> Void)? = nil
 
     @Environment(\.conceptLibrary) private var library
 
@@ -13,7 +17,11 @@ struct TeachingStepsView: View {
         VStack(alignment: .leading, spacing: StandardSpacing.lg) {
             ForEach(Array(steps.enumerated()), id: \.element.id) { index, step in
                 TeachingStepRow(step: step, text: PatternedBook.byrneMarked(step.text, terms: terms),
-                                linked: linkedBefore[index])
+                                linked: linkedBefore[index],
+                                workedExampleBoard: step.kind == .example ? workedExampleBoard : nil,
+                                misconceptionBoard: step.kind == .mistake ? misconceptionBoard : nil,
+                                onSpeakBoardStep: onSpeakBoardStep,
+                                onStopBoardSpeech: onStopBoardSpeech)
             }
         }
     }
@@ -23,6 +31,10 @@ private struct TeachingStepRow: View {
     let step: TeachingStep
     let text: String
     let linked: Set<String>
+    var workedExampleBoard: WorkedExampleBoardDescriptor? = nil
+    var misconceptionBoard: WorkedExampleBoardDescriptor? = nil
+    var onSpeakBoardStep: ((String) -> Void)? = nil
+    var onStopBoardSpeech: (() -> Void)? = nil
 
     @Environment(\.standardTheme) private var theme
     @State private var typed = ""
@@ -65,7 +77,12 @@ private struct TeachingStepRow: View {
                             typed += token
                         }
                     }
-                    AnswerCheckRow(typed: $typed, typing: $typing, filled: false) {
+                    AnswerCheckRow(
+                        typed: $typed,
+                        typing: $typing,
+                        filled: false,
+                        typingHints: AnswerTypingGuide.hints(for: key, expectedText: step.answer)
+                    ) {
                         marking = key.mark(typed)
                     }
                     .onChange(of: typed) { marking = nil }
@@ -95,9 +112,18 @@ private struct TeachingStepRow: View {
                     .frame(width: 3)
             }
         case .mistake:
-            HStack(alignment: .top, spacing: StandardSpacing.sm) {
-                BookKitSignpostMedallion(.warning)
-                labelled
+            VStack(alignment: .leading, spacing: StandardSpacing.md) {
+                HStack(alignment: .top, spacing: StandardSpacing.sm) {
+                    BookKitSignpostMedallion(.warning)
+                    labelled
+                }
+                if let misconceptionBoard {
+                    WorkedExampleBoardDisclosure(
+                        board: misconceptionBoard,
+                        onSpeakStep: onSpeakBoardStep,
+                        onStopSpeaking: onStopBoardSpeech
+                    )
+                }
             }
             .padding(.leading, StandardSpacing.md)
             .overlay(alignment: .leading) {
@@ -106,9 +132,18 @@ private struct TeachingStepRow: View {
                     .frame(width: 3)
             }
         case .example:
-            HStack(alignment: .top, spacing: StandardSpacing.sm) {
-                BookKitSignpostMedallion(.tip)
-                labelled
+            VStack(alignment: .leading, spacing: StandardSpacing.md) {
+                HStack(alignment: .top, spacing: StandardSpacing.sm) {
+                    BookKitSignpostMedallion(.tip)
+                    labelled
+                }
+                if let workedExampleBoard {
+                    WorkedExampleBoardDisclosure(
+                        board: workedExampleBoard,
+                        onSpeakStep: onSpeakBoardStep,
+                        onStopSpeaking: onStopBoardSpeech
+                    )
+                }
             }
         case .sayBack:
             HStack(alignment: .top, spacing: StandardSpacing.sm) {

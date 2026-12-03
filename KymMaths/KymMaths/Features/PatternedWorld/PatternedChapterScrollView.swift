@@ -24,9 +24,12 @@ struct PatternedChapterScrollView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: StandardSpacing.xl) {
             opening
+                .id(ScrollStage.opening.rawValue)
+                .trackScrollStage(.opening)
             openerComicStrip
             predictions
             bridgeSteps
+                .trackScrollStage(.picture)
             ChapterFigure(
                 chapter: chapter,
                 isShown: $reading.showEmbeddedWebStage,
@@ -38,9 +41,14 @@ struct PatternedChapterScrollView: View {
                 store: store
             )
             debate
+                .trackScrollStage(.debate)
             sections
+                .id(ScrollStage.sections.rawValue)
+                .trackScrollStage(.sections)
             thinkingNote
             checks
+                .id(ScrollStage.checks.rawValue)
+                .trackScrollStage(.checks)
             cheatSheetAndCloserStrip
             finish
         }
@@ -183,8 +191,27 @@ struct PatternedChapterScrollView: View {
                             .foregroundStyle(theme.ink)
                             .fixedSize(horizontal: false, vertical: true)
                     } else {
-                        TeachingStepsView(steps: section.teachingSteps, terms: terms)
-                            .padding(.top, StandardSpacing.xs)
+                        TeachingStepsView(
+                            steps: section.teachingSteps,
+                            terms: terms,
+                            workedExampleBoard: WorkedExampleBoardCatalog.board(
+                                chapterNumber: chapter.number,
+                                sectionHeading: section.heading,
+                                kind: .example
+                            ),
+                            misconceptionBoard: WorkedExampleBoardCatalog.board(
+                                chapterNumber: chapter.number,
+                                sectionHeading: section.heading,
+                                kind: .mistake
+                            ),
+                            onSpeakBoardStep: { caption in
+                                reading.narrator.speak(text: caption, beatIndex: 0, beatId: section.id)
+                            },
+                            onStopBoardSpeech: {
+                                reading.narrator.stop()
+                            }
+                        )
+                        .padding(.top, StandardSpacing.xs)
                     }
                 }
                 .id(section.id)
@@ -211,8 +238,10 @@ struct PatternedChapterScrollView: View {
     // MARK: Checks
 
     private var checks: some View {
-        ForEach(chapter.callouts.filter { $0.kind != "predict" }) { callout in
-            checkCard(callout)
+        VStack(alignment: .leading, spacing: StandardSpacing.lg) {
+            ForEach(chapter.callouts.filter { $0.kind != "predict" }) { callout in
+                checkCard(callout)
+            }
         }
     }
 
@@ -398,16 +427,47 @@ struct PatternedChapterScrollView: View {
         }
     }
 
-    // MARK: Finish
+    // MARK: Finish & End-of-Chapter Pulse
 
     private var finish: some View {
-        HStack {
-            Spacer()
-            Button(isRead ? "Mark as read again" : "I've finished this chapter") {
-                store.markChapterRead(chapterNumber: chapter.number, fraction: 1.0)
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: StandardSpacing.sm) {
+                ChapterPulsePills(store: store, chapterNumber: chapter.number)
+                Spacer(minLength: StandardSpacing.sm)
+                finishButton
             }
-            .buttonStyle(ChapterActionStyle(filled: !isRead))
+            VStack(alignment: .leading, spacing: StandardSpacing.md) {
+                ChapterPulsePills(store: store, chapterNumber: chapter.number)
+                finishButton
+            }
         }
+    }
+
+    private var finishButton: some View {
+        Button(isRead ? "Mark as read again" : "I've finished this chapter") {
+            store.markChapterRead(chapterNumber: chapter.number, fraction: 1.0)
+        }
+        .buttonStyle(ChapterActionStyle(filled: !isRead))
+    }
+}
+
+struct ScrollStagePositionsKey: PreferenceKey {
+    static var defaultValue: [ScrollStage: CGFloat] = [:]
+    static func reduce(value: inout [ScrollStage: CGFloat], nextValue: () -> [ScrollStage: CGFloat]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
+private extension View {
+    func trackScrollStage(_ stage: ScrollStage) -> some View {
+        background(
+            GeometryReader { geo in
+                Color.clear.preference(
+                    key: ScrollStagePositionsKey.self,
+                    value: [stage: geo.frame(in: .named(ScrollStage.coordinateSpaceName)).minY]
+                )
+            }
+        )
     }
 }
 

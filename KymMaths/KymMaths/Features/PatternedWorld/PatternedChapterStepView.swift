@@ -57,7 +57,26 @@ struct PatternedChapterStepView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             } else {
-                TeachingStepsView(steps: beat.teachingSteps, terms: terms)
+                TeachingStepsView(
+                    steps: beat.teachingSteps,
+                    terms: terms,
+                    workedExampleBoard: WorkedExampleBoardCatalog.board(
+                        chapterNumber: chapter.number,
+                        sectionHeading: beat.title,
+                        kind: .example
+                    ),
+                    misconceptionBoard: WorkedExampleBoardCatalog.board(
+                        chapterNumber: chapter.number,
+                        sectionHeading: beat.title,
+                        kind: .mistake
+                    ),
+                    onSpeakBoardStep: { caption in
+                        reading.narrator.speak(text: caption, beatIndex: beatIndex, beatId: beat.id)
+                    },
+                    onStopBoardSpeech: {
+                        reading.narrator.stop()
+                    }
+                )
             }
 
             if let bridge = beat.formulaBridge {
@@ -251,43 +270,48 @@ struct PatternedChapterStepView: View {
     // MARK: The way on
 
     private var wayOn: some View {
-        HStack(spacing: StandardSpacing.sm) {
-            if beatIndex > 0 {
-                Button {
-                    reading.activeBeatIndex = max(0, beatIndex - 1)
-                } label: {
-                    Label("Back", systemImage: "arrow.left")
-                }
-                .buttonStyle(OutlineButtonStyle())
+        VStack(alignment: .leading, spacing: StandardSpacing.md) {
+            if isUnlocked && beatIndex + 1 >= beats.count {
+                ChapterPulsePills(store: store, chapterNumber: chapter.number)
             }
-            Spacer(minLength: StandardSpacing.sm)
-            if !isUnlocked {
-                Button("Skip for now") {
-                    reading.completedBeatIds.insert(beat.id)
-                    if beatIndex + 1 < beats.count {
-                        reading.activeBeatIndex = beatIndex + 1
+            HStack(spacing: StandardSpacing.sm) {
+                if beatIndex > 0 {
+                    Button {
+                        reading.activeBeatIndex = max(0, beatIndex - 1)
+                    } label: {
+                        Label("Back", systemImage: "arrow.left")
                     }
+                    .buttonStyle(OutlineButtonStyle())
                 }
-                .buttonStyle(TextLinkButtonStyle())
-            } else if beatIndex + 1 < beats.count {
-                Button("Read on: \(beats[beatIndex + 1].plainLabel)") {
-                    reading.completedBeatIds.insert(beat.id)
-                    let next = beatIndex + 1
-                    reading.activeBeatIndex = next
-                    store.markChapterRead(
-                        chapterNumber: chapter.number,
-                        fraction: Double(next + 1) / Double(max(1, beats.count)),
-                        incrementCounters: false
-                    )
+                Spacer(minLength: StandardSpacing.sm)
+                if !isUnlocked {
+                    Button("Skip for now") {
+                        reading.completedBeatIds.insert(beat.id)
+                        if beatIndex + 1 < beats.count {
+                            reading.activeBeatIndex = beatIndex + 1
+                        }
+                    }
+                    .buttonStyle(TextLinkButtonStyle())
+                } else if beatIndex + 1 < beats.count {
+                    Button("Read on: \(beats[beatIndex + 1].plainLabel)") {
+                        reading.completedBeatIds.insert(beat.id)
+                        let next = beatIndex + 1
+                        reading.activeBeatIndex = next
+                        store.markChapterRead(
+                            chapterNumber: chapter.number,
+                            fraction: Double(next + 1) / Double(max(1, beats.count)),
+                            incrementCounters: false
+                        )
+                    }
+                    .buttonStyle(ChapterActionStyle(filled: true))
+                    .lineLimit(1)
+                } else {
+                    Button("Finish chapter \(chapter.number)") {
+                        reading.completedBeatIds.insert(beat.id)
+                        store.markChapterRead(chapterNumber: chapter.number, fraction: 1.0, incrementCounters: true)
+                    }
+                    .buttonStyle(ChapterActionStyle(filled: true))
                 }
-                .buttonStyle(ChapterActionStyle(filled: true))
-                .lineLimit(1)
-            } else {
-                Button("Finish chapter \(chapter.number)") {
-                    reading.completedBeatIds.insert(beat.id)
-                    store.markChapterRead(chapterNumber: chapter.number, fraction: 1.0, incrementCounters: true)
-                }
-                .buttonStyle(ChapterActionStyle(filled: true))
             }
         }
     }

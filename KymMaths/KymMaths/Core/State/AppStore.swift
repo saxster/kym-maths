@@ -717,6 +717,27 @@ final class AppStore {
         activeRoom = .labsAtlas
     }
 
+    func openAtlasWidget(id widgetId: String, chapterNumber: Int? = nil) {
+        pendingStagePreset = nil
+        if let widget = seedPack.widgets.first(where: { $0.id == widgetId }) {
+            selectedWidgetId = widget.id
+            selectedChapterNumber = widget.chapter
+        } else if let chapterNumber {
+            selectedChapterNumber = chapterNumber
+            if let widget = seedPack.widgets.first(where: { $0.chapter == chapterNumber }) {
+                selectedWidgetId = widget.id
+            }
+        }
+        activeRoom = .labsAtlas
+    }
+
+    /// Chapters Kymaia marked as "Still fuzzy" via the end-of-chapter pulse.
+    var stillFuzzyChapters: [PatternedWorldChapter] {
+        seedPack.chapters.filter { ch in
+            calloutResponses[ChapterPulse.calloutId(for: ch.number)]?.responseText == ChapterPulse.stillFuzzy.rawValue
+        }
+    }
+
     func markChapterRead(chapterNumber: Int, fraction: Double, incrementCounters: Bool = true) {
         let id = String(format: "ch%02d", chapterNumber)
         let current = readingProgressByChapter[chapterNumber]
